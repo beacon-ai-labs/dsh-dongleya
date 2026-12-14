@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "title": "懂了鸭互动创作",
+    "description": "懂了鸭 DeepSeek Harness 官方插件：免登录即可创作动态课件、3D 演示、知识小游戏与互动绘本，支持多端自适应检查与一键浏览器授权上传草稿。",
+    "detail": "README.zh.md"
+  },
+  "messages": {
+    "accountTitle": "懂了鸭账号连接",
+    "accountChecking": "正在检查懂了鸭登录状态…",
+    "accountSignedIn": "已连接懂了鸭",
+    "accountSignedOut": "未连接懂了鸭账号",
+    "accountSite": "({host})",
+    "accountConnect": "去懂了鸭登录并授权",
+    "accountLogout": "退出连接",
+    "accountLoggingOut": "正在退出…",
+    "settingsSite": "懂了鸭服务站点",
+    "settingsHelp": "可在正式站与已配置的测试/自定义环境间切换。",
+    "settingsStartupLocked": "当前站点由启动配置锁定。",
+    "settingsLoading": "正在加载插件配置…",
+    "settingsUnavailable": "当前无法读取插件配置表单。",
+    "settingsSaving": "正在保存站点设置…",
+    "settingsFailed": "保存站点设置失败。",
+    "loginCardTitle": "连接懂了鸭账号",
+    "loginCardDesc": "本地创作与静态检查免登录可用；连接账号后即可一键上传云端草稿并生成多端预览分享链接。",
+    "loginOpenPage": "去懂了鸭登录并授权",
+    "loginCheckStatus": "我已完成授权，立即检查",
+    "loginGettingLink": "正在生成授权链接…",
+    "loginChecking": "正在等待授权结果…",
+    "loginSuccessNotice": "已成功连接懂了鸭账号！现在可以继续上传作品了。",
+    "loginPendingNotice": "请在打开的懂了鸭页面点击「确认授权」，完成后回到这里。",
+    "loginExpired": "授权链接已过期，请重新发起授权。",
+    "loginDenied": "你取消了授权请求，如需上传可重新连接。",
+    "loginIncomplete": "浏览器授权未完成，请重试。",
+    "loginFailed": "连接懂了鸭授权服务失败，请稍后重试。",
+    "fixedTokenRejected": "插件配置中的固定 token 已失效，请更新或清空后改用一键登录。",
+    "uploadCardTitle": "懂了鸭云端草稿",
+    "uploadOpenPreview": "在懂了鸭打开多端预览与发布",
+    "uploadVersion": "版本 {version}",
+    "toolFailed": "懂了鸭操作失败",
+    "working": "正在处理懂了鸭任务…"
+  }
+}

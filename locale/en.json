@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "title": "Dongleya",
+    "description": "Official Dongleya plugin for DeepSeek Harness: create interactive courseware, 3D demos, educational games, picture books, and self-contained HTML5 works with one-click login and cloud draft upload.",
+    "detail": "README.en.md"
+  },
+  "messages": {
+    "accountTitle": "Dongleya Account",
+    "accountChecking": "Checking Dongleya connection…",
+    "accountSignedIn": "Connected to Dongleya",
+    "accountSignedOut": "Not connected",
+    "accountSite": "({host})",
+    "accountConnect": "Sign in with Dongleya",
+    "accountLogout": "Disconnect",
+    "accountLoggingOut": "Disconnecting…",
+    "settingsSite": "Dongleya Environment",
+    "settingsHelp": "Switch between production and the configured environment.",
+    "settingsStartupLocked": "Environment is locked by startup configuration.",
+    "settingsLoading": "Loading plugin configuration…",
+    "settingsUnavailable": "Plugin configuration form is unavailable.",
+    "settingsSaving": "Saving…",
+    "settingsFailed": "Failed to save configuration.",
+    "loginCardTitle": "Connect Your Dongleya Account",
+    "loginCardDesc": "Local HTML creation and auditing work offline. Connect your account to upload cloud drafts and generate multi-device preview links.",
+    "loginOpenPage": "Authorize in Dongleya",
+    "loginCheckStatus": "I have authorized, check now",
+    "loginGettingLink": "Preparing authorization link…",
+    "loginChecking": "Checking authorization…",
+    "loginSuccessNotice": "Dongleya account connected! You can now continue uploading your work.",
+    "loginPendingNotice": "Confirm authorization in the opened browser tab, then return here.",
+    "loginExpired": "Authorization link expired. Please try again.",
+    "loginDenied": "Authorization was cancelled.",
+    "loginIncomplete": "Browser authorization did not complete. Please retry.",
+    "loginFailed": "Could not reach Dongleya authorization service.",
+    "fixedTokenRejected": "Configured static token is invalid. Update or clear it to use browser OAuth.",
+    "uploadCardTitle": "Dongleya Cloud Draft",
+    "uploadOpenPreview": "Open Multi-Device Preview & Publish",
+    "uploadVersion": "v{version}",
+    "toolFailed": "Dongleya Tool Failed",
+    "working": "Running Dongleya action…"
+  }
+}
