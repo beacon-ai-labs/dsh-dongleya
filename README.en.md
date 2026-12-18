@@ -23,11 +23,13 @@ Create self-contained interactive courseware, 3D demos, educational games, pictu
 
 ### DeepSeek Harness Desktop
 1. Open **Plugins → Add Plugin**.
-2. Enter `github:dly-collab/dsh-dongleya` (or `dsh-dongleya` once listed in the plugin market).
+2. Enter `dsh-dongleya` (or `github:beacon-ai-labs/dsh-dongleya`, or search `dsh-dongleya` in the plugin market).
 
 ### DSH CLI (`dsh web`)
 ```sh
-dsh plugin add github:dly-collab/dsh-dongleya
+dsh plugin --profile web add dsh-dongleya
+# or from GitHub:
+# dsh plugin --profile web add github:beacon-ai-labs/dsh-dongleya
 ```
 
 ## Development

@@ -16,7 +16,7 @@ test('package.json declares valid dsh.bundle, static client.inject, and prerelea
   assert.equal(pkg.exports?.['./locale/*.json'], './locale/*.json');
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh-tools'], /0\.2\.1-rc\.1/);
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh-tools'], /0\.3\.0-rc\.1/);
-  assert.equal(pkg.repository?.url, 'git+https://github.com/dly-collab/dsh-dongleya.git');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/beacon-ai-labs/dsh-dongleya.git');
 
   const zhLocale = JSON.parse(readFileSync(path.join(root, 'locale/zh.json'), 'utf8'));
   const enLocale = JSON.parse(readFileSync(path.join(root, 'locale/en.json'), 'utf8'));

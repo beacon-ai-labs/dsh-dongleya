@@ -1,6 +1,6 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "懂了鸭 DeepSeek Harness 官方插件：免登录即可创作动态课件、3D 演示、知识小游戏与互动绘本，支持多端自适应检查与一键浏览器授权上传草稿。",
   "type": "module",
   "main": "lib/index.js",
@@ -89,17 +89,23 @@
     "3d",
     "educational-game",
     "picture-book",
-    "html5"
+    "html5",
+    "懂了鸭",
+    "互动课件",
+    "动态课件",
+    "教学动画",
+    "互动绘本",
+    "小游戏"
   ],
-  "author": "Dongleya (dly-collab)",
+  "author": "Dongleya (beacon-ai-labs)",
   "license": "MIT",
   "homepage": "https://dongleya.qq.com",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dly-collab/dsh-dongleya.git"
+    "url": "git+https://github.com/beacon-ai-labs/dsh-dongleya.git"
   },
   "bugs": {
-    "url": "https://github.com/dly-collab/dsh-dongleya/issues"
+    "url": "https://github.com/beacon-ai-labs/dsh-dongleya/issues"
   },
   "publishConfig": {
     "access": "public"

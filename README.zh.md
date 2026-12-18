@@ -32,11 +32,13 @@
 
 ### DeepSeek Harness 桌面端
 1. 打开 **插件 → 添加插件**；
-2. 输入 `github:dly-collab/dsh-dongleya`（插件市场上架后可直接搜索 `dsh-dongleya` 或「懂了鸭」）。
+2. 输入 `dsh-dongleya`（或 `github:beacon-ai-labs/dsh-dongleya`，也可在插件市场搜索 `dsh-dongleya` 或「懂了鸭」）。
 
 ### 命令行（`dsh web`）
 ```sh
-dsh plugin add github:dly-collab/dsh-dongleya
+dsh plugin --profile web add dsh-dongleya
+# 或从 GitHub 安装：
+# dsh plugin --profile web add github:beacon-ai-labs/dsh-dongleya
 ```
 
 ## 快速上手
