@@ -175,6 +175,31 @@ function defaultStateFilePath(packageName: string): string {
   return join(home, packageName, 'auto-update.json');
 }
 
+function isNonRegistrySource(source: string | undefined): boolean {
+  if (!source) return false;
+  const trimmed = source.trim().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith('file:')
+    || trimmed.startsWith('link:')
+    || trimmed.startsWith('workspace:')
+    || trimmed.startsWith('git:')
+    || trimmed.startsWith('git+')
+    || trimmed.startsWith('github:')
+    || trimmed.startsWith('gitlab:')
+    || trimmed.startsWith('bitbucket:')
+    || trimmed.startsWith('http://')
+    || trimmed.startsWith('https://')
+    || trimmed.startsWith('/')
+    || trimmed.startsWith('./')
+    || trimmed.startsWith('../')
+    || trimmed.startsWith('~/')
+    || /^[a-z]:[\\/]/iu.test(trimmed)
+    || trimmed.endsWith('.tgz')
+    || trimmed.endsWith('.tar.gz')
+  );
+}
+
 function evaluateBundleCapability(
   bundle: BundleRecord | undefined,
   packageName: string,
@@ -191,6 +216,9 @@ function evaluateBundleCapability(
       useRegistryUpdate: false,
       unsupportedReason: bundle.readOnlyReason || 'readonly_install',
     };
+  }
+  if ((bundle.update !== undefined && bundle.update !== 'registry') || isNonRegistrySource(bundle.source)) {
+    return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: 'non_registry_install' };
   }
   if (bundle.version && !parseSemver(bundle.version)) {
     return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: 'invalid_version' };
@@ -350,7 +378,7 @@ export class DongleyaUpdater {
 
   async update(signal?: AbortSignal): Promise<PluginUpdateStatus> {
     if (this.inFlight) return this.inFlight;
-    this.inFlight = this.runCheckAndMaybeUpdate(true, signal, true).finally(() => {
+    this.inFlight = this.runCheckAndMaybeUpdate(true, signal).finally(() => {
       this.inFlight = undefined;
     });
     return this.inFlight;
@@ -359,7 +387,6 @@ export class DongleyaUpdater {
   private async runCheckAndMaybeUpdate(
     shouldInstall: boolean,
     signal?: AbortSignal,
-    throwOnError = false,
   ): Promise<PluginUpdateStatus> {
     await this.ensureAutoLoaded();
     if (this.state === 'applied' || this.state === 'restart_required') {
@@ -376,7 +403,6 @@ export class DongleyaUpdater {
     } catch (error) {
       this.state = 'error';
       this.errorMessage = error instanceof Error ? error.message : '检查更新失败';
-      if (throwOnError) throw error;
       await this.refreshBundleCapability();
       return this.snapshot();
     }
@@ -438,7 +464,6 @@ export class DongleyaUpdater {
     } catch (error) {
       this.state = 'error';
       this.errorMessage = error instanceof Error ? error.message : '安装更新失败';
-      if (throwOnError) throw error;
       return this.snapshot();
     }
   }

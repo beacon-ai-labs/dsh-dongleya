@@ -811,7 +811,16 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
           return jsonResponse(200, await updater.check({ autoInstall: false, signal: request.signal }));
         }
         if (data?.action === 'update') {
-          return jsonResponse(200, await updater.update(request.signal));
+          try {
+            return jsonResponse(200, await updater.update(request.signal));
+          } catch (error) {
+            const status = await updater.getStatus();
+            return jsonResponse(200, {
+              ...status,
+              state: 'error',
+              errorMessage: status.errorMessage || (error instanceof Error ? error.message : '安装更新失败'),
+            });
+          }
         }
         if (data?.action === 'set_auto' && typeof data.enabled === 'boolean') {
           return jsonResponse(200, await updater.setAutoUpdate(data.enabled));

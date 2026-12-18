@@ -143,3 +143,94 @@ test('DongleyaUpdater blocks self-update on official or readonly installations',
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('DongleyaUpdater blocks self-update on local-linked or git/GitHub installations', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-dly-nonreg-'));
+  try {
+    const cases = [
+      { update: 'git', source: 'github:beacon-ai-labs/dsh-dongleya' },
+      { source: 'file:/Users/dev/dsh-dongleya' },
+      { update: 'local' },
+    ];
+
+    for (const [idx, extra] of cases.entries()) {
+      let updateCalled = false;
+      let installCalled = false;
+      const updater = new DongleyaUpdater({
+        packageName: 'dsh-dongleya',
+        installedVersion: '0.1.1',
+        getPluginManager: () => ({
+          async listBundles() {
+            return [{
+              name: 'dsh-dongleya',
+              version: '0.1.1',
+              installed: true,
+              enabled: true,
+              availability: 'profile',
+              ...extra,
+            }];
+          },
+          async updateBundle() {
+            updateCalled = true;
+            return { application: 'applied' };
+          },
+          async installBundle() {
+            installCalled = true;
+            return { application: 'applied' };
+          },
+        }),
+        stateFilePath: path.join(dir, `auto-update-${idx}.json`),
+        registries: ['https://registry.npmjs.org/'],
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ name: 'dsh-dongleya', version: '0.2.0' }), { status: 200 }),
+      });
+
+      const status = await updater.check({ autoInstall: true });
+      assert.equal(status.hasUpdate, true);
+      assert.equal(status.canSelfUpdate, false);
+      assert.equal(status.unsupportedReason, 'non_registry_install');
+      assert.equal(status.state, 'available');
+      assert.equal(updateCalled, false);
+      assert.equal(installCalled, false);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('DongleyaUpdater.update returns error status with message instead of throwing on failure', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-dly-err-'));
+  try {
+    const updater = new DongleyaUpdater({
+      packageName: 'dsh-dongleya',
+      installedVersion: '0.1.1',
+      getPluginManager: () => ({
+        async listBundles() {
+          return [{
+            name: 'dsh-dongleya',
+            version: '0.1.1',
+            installed: true,
+            enabled: true,
+            availability: 'profile',
+            update: 'registry',
+          }];
+        },
+        async updateBundle() {
+          throw new Error('pnpm minimumReleaseAge blocked 0.1.2');
+        },
+      }),
+      stateFilePath: path.join(dir, 'auto-update.json'),
+      registries: ['https://registry.npmjs.org/'],
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ name: 'dsh-dongleya', version: '0.1.2' }), { status: 200 }),
+    });
+
+    const failed = await updater.update();
+    assert.equal(failed.state, 'error');
+    assert.equal(failed.hasUpdate, true);
+    assert.equal(failed.availableVersion, '0.1.2');
+    assert.equal(failed.errorMessage, 'pnpm minimumReleaseAge blocked 0.1.2');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

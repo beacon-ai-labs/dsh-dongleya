@@ -124,3 +124,63 @@ test('lib/index.js registers all 8 tools, dly-html skill, and runs audit + login
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('/api/dongleya/updates forwards update failure message instead of returning HTTP 500', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-dly-updates-route-'));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/dsh-dongleya/latest')) {
+      return new Response(JSON.stringify({ name: 'dsh-dongleya', version: '9.9.9' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('unexpected fetch', { status: 500 });
+  };
+
+  try {
+    const mock = createMockCtx(dir);
+    mock.ctx.pluginManager = {
+      async listBundles() {
+        return [{
+          name: 'dsh-dongleya',
+          version: '0.1.1',
+          installed: true,
+          enabled: true,
+          availability: 'profile',
+          update: 'registry',
+        }];
+      },
+      async updateBundle() {
+        throw new Error('pnpm minimumReleaseAge blocked 9.9.9');
+      },
+    };
+
+    apply(mock.ctx, {
+      site: { get: () => 'production' },
+      baseUrl: 'https://dongleya.qq.com',
+      token: '',
+      registerSkill: false,
+    });
+
+    const updatesHandler = mock.registeredFetchHandlers.find((h) => h.path === '/api/dongleya/updates');
+    assert.ok(updatesHandler);
+
+    const res = await updatesHandler.fetch(new Request('http://127.0.0.1/api/dongleya/updates', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'update' }),
+    }));
+
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.state, 'error');
+    assert.equal(body.hasUpdate, true);
+    assert.equal(body.availableVersion, '9.9.9');
+    assert.equal(body.errorMessage, 'pnpm minimumReleaseAge blocked 9.9.9');
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
