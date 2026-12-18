@@ -1,0 +1,99 @@
+name: Publish dsh-dongleya to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 若当前版本尚未发布到 npm，是否立即执行发布
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-dongleya-npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'beacon-ai-labs/dsh-dongleya' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft))
+    runs-on: ubuntu-latest
+    name: Publish dsh-dongleya
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org/'
+
+      - name: Install dependencies and verify build
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Check version and npm publish status
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const tag = process.env.RELEASE_TAG || "";
+          if (tag && tag !== "v" + pkg.version && tag !== pkg.version) {
+            throw new Error(`Release tag ${tag} does not match package.json version ${pkg.version}`);
+          }
+          const out = process.env.GITHUB_OUTPUT;
+          (async () => {
+            const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(pkg.version)}`);
+            const exists = res.status === 200;
+            fs.appendFileSync(out, `version=${pkg.version}\nexists=${exists}\n`);
+            console.log(`package=${pkg.name}@${pkg.version} alreadyPublished=${exists}`);
+          })();
+          '
+
+      - name: Dry-run npm publish
+        if: steps.meta.outputs.exists == 'false'
+        run: npm publish --registry=https://registry.npmjs.org/ --access public --dry-run
+
+      - name: Publish with npm Trusted Publishing (OIDC)
+        if: steps.meta.outputs.exists == 'false' && (github.event_name == 'release' || inputs.publish)
+        run: npm publish --registry=https://registry.npmjs.org/ --access public --provenance --tag latest
+
+      - name: Verify published version on npm
+        env:
+          TARGET_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+          const pkg = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"));
+          const target = process.env.TARGET_VERSION;
+          (async () => {
+            for (let i = 0; i < 6; i++) {
+              const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(target)}`);
+              if (res.ok) {
+                const info = await res.json();
+                console.log(`Verified ${info.name}@${info.version} on npm.`);
+                return;
+              }
+              await new Promise((r) => setTimeout(r, 5000));
+            }
+            throw new Error(`Published package ${pkg.name}@${target} not visible on npm yet`);
+          })();
+          '

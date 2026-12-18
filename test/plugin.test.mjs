@@ -106,6 +106,10 @@ test('lib/index.js registers all 8 tools, dly-html skill, and runs audit + login
     );
     assert.equal(mock.registeredSkills.length, 1);
     assert.equal(mock.registeredSkills[0].name, 'dly-html');
+    assert.deepEqual(
+      mock.registeredFetchHandlers.map((h) => h.path).sort(),
+      ['/api/dongleya/login', '/api/dongleya/site-options', '/api/dongleya/updates'],
+    );
 
     // 未登录时 dongleya_audit_html 正常通过。
     const auditRes = await mock.registeredTools.get('dongleya_audit_html').execute({}, { agent: undefined });

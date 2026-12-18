@@ -3,6 +3,7 @@ import { DONGLEYA_SITES, type DongleyaSite, type SiteOptions } from '../sites';
 import { DongleyaAccountStatus } from './account';
 import { dictionaries, localeNamespace, type MessageKey, type Translate, type TranslatedProps } from './i18n';
 import { loginErrorKey, LoginRequestError, requestLogin, safeAuthorizeUrl } from './login';
+import { DongleyaUpdateSection } from './updates';
 
 export const inject = ['slots', 'locale', 'configForms'];
 
@@ -143,6 +144,7 @@ function DongleyaSettings({ form, t }: TranslatedProps & { form: SettingsForm })
       {state.status !== 'loading' ? (
         <DongleyaAccountStatus key={site} t={t} disabled={saving} showSite={Boolean(showSiteSelect)} />
       ) : null}
+      <DongleyaUpdateSection t={t} />
     </section>
   );
 }

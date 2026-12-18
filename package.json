@@ -39,9 +39,29 @@
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-tool"
       ]
+    },
+    "catalog": {
+      "category": "tools",
+      "summary": {
+        "en": "Official Dongleya plugin for DeepSeek Harness: create responsive HTML5 courseware, 3D demos, educational games, and picture books offline with one-click cloud preview.",
+        "zh": "懂了鸭官方互动创作插件：免登录即可制作多端自适应单文件动态课件、3D 演示、知识小游戏与绘本并做本地静态检查，支持一键浏览器授权上传云端草稿。"
+      },
+      "capabilities": [
+        "tools",
+        "skills",
+        "systemPrompt",
+        "webServer",
+        "credentials",
+        "workingDirectory",
+        "connection",
+        "slots",
+        "locale",
+        "configForms"
+      ]
     }
   },
   "engines": {
+    "node": ">=20",
     "dsh": ">=0.2.1-rc.1"
   },
   "scripts": {

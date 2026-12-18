@@ -28,6 +28,8 @@ import {
   type DongleyaSite,
   type SiteOptions,
 } from './sites';
+import { DongleyaUpdater, type DshPluginManager } from './updater';
+export { compareSemver, DongleyaUpdater, fetchLatestNpmRelease } from './updater';
 
 export const name = 'dongleya';
 export const inject = ['tools', 'workingDirectory', 'credentials'];
@@ -53,6 +55,19 @@ type PluginConfig = {
 const CARD_MARKER = '[dongleya-card]';
 const here = dirname(fileURLToPath(import.meta.url));
 const SKILL_PATH = join(here, '..', 'skills', 'dly-html', 'SKILL.md');
+const PACKAGE_JSON_PATH = join(here, '..', 'package.json');
+
+function readPackageMeta(): { packageName: string; version: string } {
+  try {
+    const raw = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8')) as { name?: unknown; version?: unknown };
+    return {
+      packageName: typeof raw.name === 'string' && raw.name ? raw.name : 'dsh-dongleya',
+      version: typeof raw.version === 'string' && raw.version ? raw.version : '0.1.1',
+    };
+  } catch {
+    return { packageName: 'dsh-dongleya', version: '0.1.1' };
+  }
+}
 
 interface StartupEntry {
   id?: string;
@@ -144,6 +159,17 @@ function resolveApiForSite(
 }
 
 export function apply(ctx: any, pluginConfig: PluginConfig): void {
+  const pkgMeta = readPackageMeta();
+  const updater = new DongleyaUpdater({
+    packageName: pkgMeta.packageName,
+    installedVersion: pkgMeta.version,
+    getPluginManager: () => ctx.get('pluginManager') as DshPluginManager | undefined,
+  });
+  ctx.effect(() => () => updater.stop(), 'dongleya: updater');
+  if (!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV !== 'test') {
+    updater.startAutoCheck();
+  }
+
   const apis = {
     production: resolveApiForSite(pluginConfig, 'production', ctx.credentials),
     configured: resolveApiForSite(pluginConfig, 'configured', ctx.credentials),
@@ -766,6 +792,31 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
             error: error instanceof Error ? error.message : '连接懂了鸭授权服务失败，请稍后重试。',
           });
         }
+      },
+    });
+
+    connectionCtx.connection.fetch.register({
+      path: '/api/dongleya/updates',
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      async fetch(request: Request) {
+        if (request.method === 'GET') {
+          return jsonResponse(200, await updater.getStatus());
+        }
+        if (!/^application\/json(?:\s*;|$)/iu.test(request.headers.get('content-type') ?? '')) {
+          return jsonResponse(415, { error: '请从 DSH 界面发起插件更新操作。' });
+        }
+        const data = await request.json().catch(() => null) as { action?: string; enabled?: unknown } | null;
+        if (data?.action === 'check') {
+          return jsonResponse(200, await updater.check({ autoInstall: false, signal: request.signal }));
+        }
+        if (data?.action === 'update') {
+          return jsonResponse(200, await updater.update(request.signal));
+        }
+        if (data?.action === 'set_auto' && typeof data.enabled === 'boolean') {
+          return jsonResponse(200, await updater.setAutoUpdate(data.enabled));
+        }
+        return jsonResponse(400, { error: '无效的插件更新操作。' });
       },
     });
   });

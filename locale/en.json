@@ -37,6 +37,20 @@
     "uploadOpenPreview": "Open Multi-Device Preview & Publish",
     "uploadVersion": "v{version}",
     "toolFailed": "Dongleya Tool Failed",
-    "working": "Running Dongleya action…"
+    "working": "Running Dongleya action…",
+    "updateSectionTitle": "Plugin Updates",
+    "updateCurrentVersion": "Current v{version}",
+    "updateAutoLabel": "Auto-update",
+    "updateAutoHint": "Check npm for new releases and upgrade automatically in the background",
+    "updateCheckBtn": "Check for updates",
+    "updateChecking": "Checking…",
+    "updateUpToDate": "Up to date",
+    "updateAvailable": "v{version} available",
+    "updateNowBtn": "Update now",
+    "updateUpdating": "Updating…",
+    "updateApplied": "Updated to v{version}. Reopen panel or start a new chat to apply",
+    "updateRestartRequired": "Installed v{version}. Restart DSH to apply",
+    "updateCannotSelf": "Update this installation via CLI or your plugin market",
+    "updateFailed": "Could not check or install updates. Try again later"
   }
 }

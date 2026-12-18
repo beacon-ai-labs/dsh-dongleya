@@ -13,6 +13,10 @@ test('package.json declares valid dsh.bundle, static client.inject, and prerelea
   assert.equal(pkg.dsh?.client?.platform, 'web');
   assert.ok(Array.isArray(pkg.dsh?.client?.inject));
   assert.ok(pkg.dsh.client.inject.length > 0);
+  assert.equal(pkg.dsh?.catalog?.category, 'tools');
+  assert.ok(typeof pkg.dsh?.catalog?.summary?.zh === 'string');
+  assert.ok(typeof pkg.dsh?.catalog?.summary?.en === 'string');
+  assert.ok(Array.isArray(pkg.dsh?.catalog?.capabilities) && pkg.dsh.catalog.capabilities.length > 0);
   assert.equal(pkg.exports?.['./locale/*.json'], './locale/*.json');
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh-tools'], /0\.2\.1-rc\.1/);
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh-tools'], /0\.3\.0-rc\.1/);
