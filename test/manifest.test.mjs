@@ -49,4 +49,10 @@ test('cordis.patch.yml, icons, screenshots.json, and built artifacts exist and m
   assert.ok(clientBundle.startsWith('window.__ModuleLoader__.load({'));
   assert.ok(clientBundle.includes('"dsh-dongleya"'));
   assert.ok(existsSync(path.join(root, 'lib/index.js')));
+
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const marketIndex = JSON.parse(readFileSync(path.join(root, 'index.json'), 'utf8'));
+  assert.equal(marketIndex.format, 1);
+  assert.equal(marketIndex.plugins?.[0]?.name, pkg.name);
+  assert.ok(marketIndex.plugins?.[0]?.versions?.some((v) => v.version === pkg.version));
 });

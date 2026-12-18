@@ -1,0 +1,114 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Dongleya · DSH Plugin",
+    "zh": "懂了鸭 · DSH 插件"
+  },
+  "description": {
+    "en": "Official Dongleya plugin index for DeepSeek Harness (DSH).",
+    "zh": "懂了鸭（Dongleya）面向 DeepSeek Harness 的官方插件索引源。"
+  },
+  "metadata": {
+    "categories": {
+      "tools": {
+        "title": {
+          "en": "Tools",
+          "zh": "工具与创作"
+        }
+      }
+    },
+    "labels": {
+      "courseware": {
+        "title": {
+          "en": "Courseware",
+          "zh": "互动课件"
+        }
+      },
+      "html5": {
+        "title": {
+          "en": "HTML5",
+          "zh": "单文件网页"
+        }
+      },
+      "3d": {
+        "title": {
+          "en": "3D & Animation",
+          "zh": "3D 与动画"
+        }
+      },
+      "picturebook": {
+        "title": {
+          "en": "Picture Books & Games",
+          "zh": "绘本与小游戏"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-dongleya",
+      "title": {
+        "en": "Dongleya",
+        "zh": "懂了鸭互动创作"
+      },
+      "description": {
+        "en": "Official Dongleya plugin for DeepSeek Harness: create responsive HTML5 courseware, 3D demos, educational games, and picture books offline with one-click cloud preview.",
+        "zh": "懂了鸭官方互动创作插件：免登录即可创作多端自适应单文件动态课件、3D演示、知识小游戏与绘本并执行本地静态检查，支持一键浏览器授权上传及管理云端草稿。"
+      },
+      "icon": "./assets/icon-180.png",
+      "author": "Dongleya (beacon-ai-labs)",
+      "homepage": "https://dongleya.qq.com",
+      "repository": {
+        "url": "https://github.com/beacon-ai-labs/dsh-dongleya"
+      },
+      "metadata": {
+        "category": "tools",
+        "labels": [
+          "courseware",
+          "html5",
+          "3d",
+          "picturebook"
+        ],
+        "keywords": [
+          "deepseek-harness",
+          "dsh",
+          "dsh-plugin",
+          "dongleya",
+          "courseware",
+          "3d",
+          "educational-game",
+          "picture-book",
+          "html5",
+          "懂了鸭",
+          "互动课件",
+          "动态课件",
+          "教学动画",
+          "互动绘本",
+          "小游戏"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.1",
+          "publishTimestamp": 1797563263,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.1"
+          }
+        },
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797444051,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.1"
+          }
+        }
+      ]
+    }
+  ]
+}

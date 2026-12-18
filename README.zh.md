@@ -34,12 +34,17 @@
 1. 打开 **插件 → 添加插件**；
 2. 输入 `dsh-dongleya`（或 `github:beacon-ai-labs/dsh-dongleya`，也可在插件市场搜索 `dsh-dongleya` 或「懂了鸭」）。
 
-### 命令行（`dsh web`）
+### 命令行（`dsh web` / 桌面端 CLI）
 ```sh
 dsh plugin --profile web add dsh-dongleya
+# 如使用桌面端 CLI，将 profile 改为 desktop：
+# dsh plugin --profile desktop add dsh-dongleya
 # 或从 GitHub 安装：
 # dsh plugin --profile web add github:beacon-ai-labs/dsh-dongleya
 ```
+
+> 也可在 DSH「插件 → 发现 → 添加索引源」中直接填入本仓库索引地址，立即搜索与安装：
+> `https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json`
 
 ## 快速上手
 
@@ -50,3 +55,5 @@ dsh plugin --profile web add dsh-dongleya
 ## 开源协议
 
 MIT
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。

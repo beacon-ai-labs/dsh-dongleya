@@ -25,12 +25,17 @@ Create self-contained interactive courseware, 3D demos, educational games, pictu
 1. Open **Plugins → Add Plugin**.
 2. Enter `dsh-dongleya` (or `github:beacon-ai-labs/dsh-dongleya`, or search `dsh-dongleya` in the plugin market).
 
-### DSH CLI (`dsh web`)
+### DSH CLI (`dsh web` / Desktop CLI)
 ```sh
 dsh plugin --profile web add dsh-dongleya
+# For Desktop CLI profile:
+# dsh plugin --profile desktop add dsh-dongleya
 # or from GitHub:
 # dsh plugin --profile web add github:beacon-ai-labs/dsh-dongleya
 ```
+
+> You can also add this repository's index URL directly in DSH **Plugins → Discover → Add Index Source**:
+> `https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json`
 
 ## Development
 
@@ -43,3 +48,5 @@ npm test
 ## License
 
 MIT
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
