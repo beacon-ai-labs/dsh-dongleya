@@ -39,7 +39,7 @@ Click any cover to try the live interactive work on Dongleya. Once installed, as
 ### 4-Step Visual Guide (DSH Desktop / Web)
 1. Click **Plugins** in the left sidebar;
 2. Click **+ Add plugin** in the top-right;
-3. Enter `dsh-dongleya` (or `dsh-dongleya@0.1.1` to bypass pnpm's new-release age window) and click **Install**;
+3. Enter `dsh-dongleya` (or `dsh-dongleya@0.1.2` to bypass pnpm's new-release age window) and click **Install**;
 4. Click **Enable now** once installed.
 
 <p align="center">

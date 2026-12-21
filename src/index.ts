@@ -62,10 +62,10 @@ function readPackageMeta(): { packageName: string; version: string } {
     const raw = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8')) as { name?: unknown; version?: unknown };
     return {
       packageName: typeof raw.name === 'string' && raw.name ? raw.name : 'dsh-dongleya',
-      version: typeof raw.version === 'string' && raw.version ? raw.version : '0.1.1',
+      version: typeof raw.version === 'string' && raw.version ? raw.version : '0.1.2',
     };
   } catch {
-    return { packageName: 'dsh-dongleya', version: '0.1.1' };
+    return { packageName: 'dsh-dongleya', version: '0.1.2' };
   }
 }
 

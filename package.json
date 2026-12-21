@@ -1,6 +1,6 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "懂了鸭 DeepSeek Harness 官方插件：免登录即可创作动态课件、3D 演示、知识小游戏与互动绘本，支持多端自适应检查与一键浏览器授权上传草稿。",
   "type": "module",
   "main": "lib/index.js",
