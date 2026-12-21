@@ -149,7 +149,7 @@ test('DongleyaUpdater blocks self-update on local-linked or git/GitHub installat
   try {
     const cases = [
       { update: 'git', source: 'github:beacon-ai-labs/dsh-dongleya' },
-      { source: 'file:/Users/dev/dsh-dongleya' },
+      { source: 'file:./dsh-dongleya' },
       { update: 'local' },
     ];
 

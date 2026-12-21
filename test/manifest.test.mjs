@@ -24,14 +24,44 @@ test('package.json declares valid dsh.bundle, static client.inject, and prerelea
 
   const zhLocale = JSON.parse(readFileSync(path.join(root, 'locale/zh.json'), 'utf8'));
   const enLocale = JSON.parse(readFileSync(path.join(root, 'locale/en.json'), 'utf8'));
-  assert.equal(zhLocale.meta?.detail, 'README.zh.md');
-  assert.equal(enLocale.meta?.detail, 'README.en.md');
-  assert.ok(existsSync(path.join(root, zhLocale.meta.detail)));
-  assert.ok(existsSync(path.join(root, enLocale.meta.detail)));
+  assert.ok(pkg.files.includes('docs'));
+  for (const [lang, locale] of Object.entries({ zh: zhLocale, en: enLocale })) {
+    const file = path.join(root, 'docs', 'DETAIL.' + lang + '.md');
+    assert.equal(locale.meta.detail, 'docs/DETAIL.' + lang + '.md');
+    const detail = readFileSync(file, 'utf8').trim();
+    const readme = readFileSync(path.join(root, 'README.' + lang + '.md'), 'utf8');
+    const examples = [...readme.matchAll(/<a href="(https:\/\/dongleya\.qq\.com\/community\/items\/plaza_\w+)"[^>]*><img src="[^"]+\/works\/([^"]+\.webp)"/g)];
+    assert.equal(new Set(examples.map(([, url]) => url)).size, 6);
+    const rows = detail.split('\n').filter((line) => line.startsWith('|'));
+    assert.equal(rows.length, 3);
+    assert.equal(rows[1], '| :---: | :---: | :---: |');
+    const links = rows.flatMap((line, i) => {
+      if (i === 1) return [];
+      const cells = [...line.matchAll(/\[!\[[^\]]+\]\(works\/([\w-]+\.webp)\)\]\(([^)]+)\)/g)];
+      assert.equal(cells.length, 3);
+      return cells.map(([, file, url]) => [url, file]);
+    });
+    assert.deepEqual(links, examples.map(([, url, file]) => [url, file]));
+    for (const [, file] of links) {
+      const image = readFileSync(path.join(root, 'docs', 'works', file));
+      assert.equal(image.toString('ascii', 8, 12), 'WEBP');
+      assert.deepEqual(image, readFileSync(path.join(root, '.github/screenshots/works', file)));
+    }
+    assert.doesNotMatch(detail, /gallery-|install-step-|raw\.githubusercontent|<img/);
+    const billing = lang === 'zh' ? /可能从当前连接的懂了鸭账号扣除创作积分/ : /may use creation credits from your connected Dongleya account/i;
+    for (const copy of [readme, locale.messages.cost, locale.messages.answerCost]) assert.match(copy, billing);
+    const intro = detail.slice(0, detail.indexOf('|')).trim();
+    assert.match(intro, lang === 'zh' ? /点击封面.*浏览器/ : /click a cover.*browser/i);
+    assert.doesNotMatch(intro, /免费|登录|积分|\bfree\b|sign in|credits/i);
+    assert.equal(locale.meta.description, pkg.dsh.catalog.summary[lang]);
+    const add = lang === 'zh' ? '补充权限' : 'Add permissions';
+    assert.equal(locale.messages.addAccess, add);
+    assert.ok(readme.includes(lang === 'zh' ? '「' + add + '」' : '**' + add + '**'));
+  }
   assert.deepEqual(Object.keys(zhLocale.messages).sort(), Object.keys(enLocale.messages).sort());
 });
 
-test('cordis.patch.yml, icons, screenshots.json, and built artifacts exist and match contract', () => {
+test('cordis.patch.yml, icons, screenshots.json, and built artifacts exist and match contract', async () => {
   const patch = readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
   assert.match(patch, /id:\s*dongleya/);
   assert.match(patch, /name:\s*dsh-dongleya/);
@@ -58,5 +88,15 @@ test('cordis.patch.yml, icons, screenshots.json, and built artifacts exist and m
   const marketIndex = JSON.parse(readFileSync(path.join(root, 'index.json'), 'utf8'));
   assert.equal(marketIndex.format, 1);
   assert.equal(marketIndex.plugins?.[0]?.name, pkg.name);
-  assert.ok(marketIndex.plugins?.[0]?.versions?.some((v) => v.version === pkg.version));
+  // The public index lists npm releases only. A development version can be ahead.
+  const versions = marketIndex.plugins[0].versions;
+  assert.ok(versions.length);
+  assert.ok(versions.some((v) => v.version === '0.1.1'));
+  for (const v of versions) {
+    assert.equal(v.source.type, 'npm');
+    assert.ok(Number.isInteger(v.publishTimestamp) && v.publishTimestamp > 0);
+  }
+  const { compareSemver } = await import('../lib/index.js');
+  assert.ok(compareSemver(pkg.version, versions[0].version) >= 0);
+  if (process.env.CHECK_PUBLISHED_INDEX === '1') assert.equal(versions[0].version, pkg.version);
 });

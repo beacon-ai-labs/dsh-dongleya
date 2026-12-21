@@ -1,3 +1,7 @@
+import { Glyph, Mark } from './presentation';
+import { cloudStyles } from './styles';
+import { registerCloud } from './creation';
+import { page } from '../cloud';
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { DONGLEYA_SITES, type DongleyaSite, type SiteOptions } from '../sites';
 import { DongleyaAccountStatus } from './account';
@@ -26,7 +30,10 @@ interface SettingsSnapshot {
 interface SettingsForm {
   getSnapshot: () => SettingsSnapshot;
   subscribe: (listener: () => void) => () => void;
-  mutate: (operations: readonly { op: 'set'; path: string[]; value: DongleyaSite }[], revision?: number) => Promise<boolean>;
+  mutate: (
+    operations: readonly { op: 'set'; path: string[]; value: DongleyaSite }[],
+    revision?: number,
+  ) => Promise<boolean>;
 }
 
 interface CardPayload {
@@ -39,7 +46,8 @@ interface CardPayload {
   version?: number;
   outcome?: string;
   preview_url?: string;
-  local_path?: string;
+  drafts?: { title: string; version: number }[];
+  saved_path?: string;
   account?: string;
   message?: string;
 }
@@ -59,16 +67,6 @@ function parseCard(block: any): CardPayload | null {
     }
   }
   return null;
-}
-
-function errorText(block: any): string {
-  if (typeof block?.error?.message === 'string') return block.error.message;
-  const content = Array.isArray(block?.content) ? block.content : [];
-  return content
-    .filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
-    .map((part: any) => part.text)
-    .join('\n')
-    .trim();
 }
 
 async function loadSiteOptions(signal: AbortSignal): Promise<SiteOptions | null> {
@@ -116,36 +114,39 @@ function DongleyaSettings({ form, t }: TranslatedProps & { form: SettingsForm })
     }
   }
 
+  const siteControl = showSiteSelect ? (
+    <select
+      aria-label={t('settingsSite')}
+      className="dongleya-secondary"
+      value={site}
+      title={t(options?.lockedByStartupConfig ? 'settingsStartupLocked' : 'settingsHelp')}
+      disabled={saving || !state.writable || options?.lockedByStartupConfig}
+      onChange={(e) => void changeSite(e.currentTarget.value as DongleyaSite)}
+    >
+      <option value="production">{productionHost}</option>
+      <option value="configured">{configuredHost}</option>
+    </select>
+  ) : null;
   return (
-    <section aria-labelledby={headingId} style={styles.section}>
-      <div style={styles.header}>
-        <h4 id={headingId} style={styles.sectionTitle}>{t('accountTitle')}</h4>
-        {showSiteSelect ? (
-          <select
-            aria-label={t('settingsSite')}
-            className="dongleya-secondary"
-            value={site}
-            disabled={saving || !state.writable || options?.lockedByStartupConfig}
-            onChange={(event) => void changeSite(event.currentTarget.value as DongleyaSite)}
-          >
-            <option value="production">{productionHost}</option>
-            <option value="configured">{configuredHost}</option>
-          </select>
-        ) : null}
-      </div>
-      {showSiteSelect ? (
-        <p style={styles.hint}>
-          {t(options?.lockedByStartupConfig ? 'settingsStartupLocked' : 'settingsHelp')}
-        </p>
-      ) : null}
-      {!ready ? <p role="status" style={styles.hint}>{t(state.status === 'loading' ? 'settingsLoading' : 'settingsUnavailable')}</p> : null}
-      {saving ? <p role="status" style={styles.hint}>{t('settingsSaving')}</p> : null}
-      {failed ? <p role="alert" style={styles.hint}>{t('settingsFailed')}</p> : null}
-      {state.status !== 'loading' ? (
-        <DongleyaAccountStatus key={site} t={t} disabled={saving} showSite={Boolean(showSiteSelect)} />
-      ) : null}
+    <div className="dly-settings">
+      {!ready && (
+        <small role="status">
+          {t(state.status === 'loading' ? 'settingsLoading' : 'settingsUnavailable')}
+        </small>
+      )}
+      {saving && <small role="status">{t('settingsSaving')}</small>}
+      {failed && <p role="alert">{t('settingsFailed')}</p>}
+      {state.status !== 'loading' && (
+        <DongleyaAccountStatus
+          key={site}
+          headingId={headingId}
+          t={t}
+          disabled={saving}
+          siteControl={siteControl}
+        />
+      )}
       <DongleyaUpdateSection t={t} />
-    </section>
+    </div>
   );
 }
 
@@ -214,13 +215,13 @@ function LoginCard({ payload, t }: TranslatedProps & { payload: CardPayload }) {
   }
 
   return (
-    <div style={styles.card} data-tool="dongleya-login">
-      <div style={styles.head}>
-        <span style={{ ...styles.dot, background: signedInAccount ? '#16a34a' : '#4D6BFE' }} />
-        <span style={styles.title}>{t('loginCardTitle')}</span>
+    <div className="dly-card" data-tool="dongleya-login">
+      <div className="dly-head">
+        <Mark />
+        <span className="dly-title">{t('loginCardTitle')}</span>
       </div>
-      <p style={styles.desc}>{t('loginCardDesc')}</p>
-      <div style={styles.actions}>
+      <p className="dly-note">{t('loginCardDesc')}</p>
+      <div className="dly-row">
         {!signedInAccount ? (
           <>
             {href ? (
@@ -229,7 +230,7 @@ function LoginCard({ payload, t }: TranslatedProps & { payload: CardPayload }) {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="dongleya-primary"
-                style={styles.buttonLink}
+
                 onClick={() => setNotice('loginPendingNotice')}
               >
                 {t('loginOpenPage')}
@@ -238,7 +239,7 @@ function LoginCard({ payload, t }: TranslatedProps & { payload: CardPayload }) {
               <button
                 type="button"
                 className="dongleya-primary"
-                style={styles.button}
+
                 disabled={busy !== undefined}
                 onClick={() => void refreshAndOpen()}
               >
@@ -257,11 +258,12 @@ function LoginCard({ payload, t }: TranslatedProps & { payload: CardPayload }) {
         ) : null}
       </div>
       {notice ? (
-        <div role="status" style={signedInAccount ? styles.success : styles.hint}>
-          {t(notice)}{signedInAccount ? `（${signedInAccount}）` : ''}
+        <div role="status" className="dly-note">
+          {t(notice)}
+          {signedInAccount ? `（${signedInAccount}）` : ''}
         </div>
       ) : null}
-      {error ? <div role="alert" style={styles.error}>{t(error)}</div> : null}
+      {error ? <div role="alert">{t(error)}</div> : null}
     </div>
   );
 }
@@ -272,25 +274,24 @@ function ToolCard(props: any) {
 
   if (phase !== 'result') {
     return (
-      <div style={styles.card} data-tool="dongleya">
-        <div style={styles.head}>
-          <span style={styles.dot} />
-          <span style={styles.title}>懂了鸭</span>
-          <span style={styles.status}>{t('working')}</span>
+      <div className="dly-card" data-tool="dongleya">
+        <div className="dly-head">
+          <Mark />
+          <span className="dly-title">{t('panelTitle')}</span>
+          <span className="dly-state">{t('working')}</span>
         </div>
       </div>
     );
   }
 
   if (block?.isError) {
-    const detail = errorText(block);
     return (
-      <div style={styles.card} data-tool="dongleya">
-        <div style={styles.head}>
-          <span style={{ ...styles.dot, background: '#dc2626' }} />
-          <span style={styles.title}>{t('toolFailed')}</span>
+      <div className="dly-card" data-tool="dongleya">
+        <div className="dly-head">
+          <Mark />
+          <span className="dly-title">{t('toolFailed')}</span>
         </div>
-        {detail ? <div style={styles.error}>{detail}</div> : null}
+        <div role="alert">{t('statusUnknown')}</div>
       </div>
     );
   }
@@ -304,36 +305,71 @@ function ToolCard(props: any) {
 
   if (payload.status === 'signed_in') {
     return (
-      <div style={styles.card} data-tool="dongleya">
-        <div style={styles.head}>
-          <span style={{ ...styles.dot, background: '#16a34a' }} />
-          <span style={styles.title}>{t('accountSignedIn')}{payload.account ? `：${payload.account}` : ''}</span>
+      <div className="dly-card" data-tool="dongleya">
+        <div className="dly-head">
+          <Mark />
+          <span className="dly-title">
+            {t('accountSignedIn')}
+            {payload.account ? `：${payload.account}` : ''}
+          </span>
         </div>
       </div>
     );
   }
 
-  if (payload.status === 'uploaded' && payload.preview_url) {
+  if (payload.status === 'ok' && Array.isArray(payload.drafts)) {
     return (
-      <div style={styles.card} data-tool="dongleya-upload">
-        <div style={styles.head}>
-          <span style={{ ...styles.dot, background: '#16a34a' }} />
-          <span style={styles.title}>
-            {payload.title || t('uploadCardTitle')}
-          </span>
-          {payload.version ? <span style={styles.status}>{t('uploadVersion', { version: payload.version })}</span> : null}
+      <section className="dly-card">
+        <div className="dly-head">
+          <Mark />
+          <strong>{t('draftsTitle')}</strong>
         </div>
-        {payload.message ? <p style={styles.desc}>{payload.message}</p> : null}
-        <div style={styles.actions}>
-          <a
-            href={payload.preview_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="dongleya-primary"
-            style={styles.buttonLink}
-          >
-            {t('uploadOpenPreview')}
-          </a>
+        {!payload.drafts.length && <small>{t('emptyCloud')}</small>}
+        <div className="dly-works">
+          {payload.drafts.map((d, i) => (
+            <div key={i} className="dly-work">
+              <Glyph name="file" />
+              <strong className="dly-work-copy">{d.title}</strong>
+              <small>{t('uploadVersion', { version: d.version })}</small>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+  if (payload.status === 'ok' && payload.creation_id) {
+    return (
+      <section className="dly-card">
+        <div className="dly-head">
+          <Mark />
+          <strong>{payload.title || t('uploadCardTitle')}</strong>
+        </div>
+        <small>
+          {t(payload.saved_path ? 'draftSaved' : 'sourceRead')} {payload.saved_path}
+        </small>
+      </section>
+    );
+  }
+  if (payload.status === 'uploaded') {
+    const target = page(payload.preview_url, payload.base_url ?? '', payload.creation_id ?? '', 'preview');
+    return (
+      <div className="dly-card" data-tool="dongleya-upload">
+        <div className="dly-head">
+          <Mark />
+          <span className="dly-title">{payload.title || t('uploadCardTitle')}</span>
+          {payload.version ? (
+            <span className="dly-state">{t('uploadVersion', { version: payload.version })}</span>
+          ) : null}
+        </div>
+        <p className="dly-note">{t('uploadNotice')}</p>
+        <div className="dly-row">
+          {target ? (
+            <a href={target} target="_blank" rel="noopener noreferrer" className="dongleya-primary">
+              {t('uploadOpenPreview')} <Glyph name="arrow" />
+            </a>
+          ) : (
+            <small>{t('linkMissing')}</small>
+          )}
         </div>
       </div>
     );
@@ -347,29 +383,24 @@ function ensureStyles(): () => void {
   if (document.getElementById(id)) return () => {};
   const style = document.createElement('style');
   style.id = id;
-  style.textContent = [
-    '.dongleya-primary{background:#4D6BFE;color:#fff;border:none;border-radius:8px;height:30px;padding:0 12px;font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}',
-    '.dongleya-primary:hover:not(:disabled){background:#3b58e8}',
-    '.dongleya-primary:disabled{opacity:.6;cursor:default}',
-    '.dongleya-secondary{box-sizing:border-box;height:30px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary,inherit);font-size:12px;cursor:pointer}',
-    '.dongleya-secondary:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
-    '.dongleya-secondary:disabled{opacity:.6;cursor:default}',
-  ].join('');
+  style.textContent = cloudStyles;
   document.head.appendChild(style);
   return () => style.remove();
 }
 
 export function apply(ctx: any): void {
   const t: Translate = ctx.locale.bind(localeNamespace);
+  registerCloud(ctx, t);
   const settings: SettingsForm = ctx.configForms.get('dongleya');
 
   ctx.effect(() => ctx.locale.register(localeNamespace, dictionaries), 'dongleya: dictionaries');
   ctx.effect(() => ensureStyles(), 'dongleya: styles');
 
   ctx.slots.inject('plugins.bundle.config', () =>
-    ctx.slots.register({ name: 'plugins.bundle.config', key: 'dsh-dongleya', locale: localeNamespace }, (props: TranslatedProps) => (
-      <DongleyaSettings {...props} form={settings} />
-    )),
+    ctx.slots.register(
+      { name: 'plugins.bundle.config', key: 'dsh-dongleya', locale: localeNamespace },
+      (props: TranslatedProps) => <DongleyaSettings {...props} form={settings} />,
+    ),
   );
 
   for (const tool of CARD_TOOLS) {
@@ -380,31 +411,3 @@ export function apply(ctx: any): void {
     );
   }
 }
-
-const styles = {
-  section: { display: 'grid', gap: 10, minWidth: 0 },
-  header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' as const, gap: 8 },
-  sectionTitle: { margin: 0, fontSize: 14, lineHeight: '20px', fontWeight: 500 },
-  card: {
-    border: '1px solid var(--dsh-border, rgba(127,127,127,.25))',
-    borderRadius: 12,
-    padding: '12px 14px',
-    margin: '8px 0',
-    background: 'var(--dsh-surface, transparent)',
-    fontSize: 13,
-    lineHeight: 1.5,
-    display: 'grid',
-    gap: 8,
-  },
-  head: { display: 'flex', alignItems: 'center', gap: 8 },
-  dot: { width: 8, height: 8, borderRadius: '50%', background: '#4D6BFE', flex: 'none' },
-  title: { fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' },
-  status: { fontSize: 12, color: 'var(--dsh-text-secondary, #888)' },
-  desc: { margin: 0, fontSize: 12, color: 'var(--dsh-text-secondary, #888)' },
-  actions: { display: 'flex', flexWrap: 'wrap' as const, gap: 8, alignItems: 'center' },
-  buttonLink: { textDecoration: 'none' },
-  button: {},
-  hint: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #888)', margin: 0 },
-  success: { fontSize: 12, color: 'var(--dsw-alias-state-success-primary, #16a34a)', margin: 0 },
-  error: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #dc2626)', whiteSpace: 'pre-wrap' as const },
-} as const;

@@ -1,7 +1,7 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.1.2",
-  "description": "懂了鸭 DeepSeek Harness 官方插件：免登录即可创作动态课件、3D 演示、知识小游戏与互动绘本，支持多端自适应检查与一键浏览器授权上传草稿。",
+  "version": "0.2.0",
+  "description": "在 DSH 中制作互动课件、3D 演示、知识小游戏和绘本。本地创作无需登录懂了鸭，连接账号后可上传草稿或在云端创作。",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -20,6 +20,7 @@
     "lib",
     "locale",
     "skills",
+    "docs",
     "assets",
     "cordis.patch.yml",
     "screenshots.json",
@@ -43,8 +44,8 @@
     "catalog": {
       "category": "tools",
       "summary": {
-        "en": "Official Dongleya plugin for DeepSeek Harness: create responsive HTML5 courseware, 3D demos, educational games, and picture books offline with one-click cloud preview.",
-        "zh": "懂了鸭官方互动创作插件：免登录即可制作多端自适应单文件动态课件、3D 演示、知识小游戏与绘本并做本地静态检查，支持一键浏览器授权上传云端草稿。"
+        "en": "Create interactive lessons, 3D scenes, games and picture books in DSH without signing in to Dongleya. Connect your account to upload drafts or create in the cloud.",
+        "zh": "在 DSH 中制作互动课件、3D 演示、知识小游戏和绘本。本地创作无需登录懂了鸭，连接账号后可上传草稿或在云端创作。"
       },
       "capabilities": [
         "tools",
@@ -81,11 +82,21 @@
     "@deepseek-ai/schemastery": "^3.18.5 || ^3.19.0"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/cordis": { "optional": true },
-    "@deepseek-ai/dsh-agent": { "optional": true },
-    "@deepseek-ai/dsh-skill": { "optional": true },
-    "@deepseek-ai/dsh-system-prompt": { "optional": true },
-    "@deepseek-ai/dsh-working-directory": { "optional": true }
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-skill": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-working-directory": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.5",

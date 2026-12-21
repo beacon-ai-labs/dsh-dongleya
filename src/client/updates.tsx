@@ -10,20 +10,13 @@ interface UpdateStatus {
   unsupportedReason?: string;
   autoUpdate: boolean;
   state:
-    | 'idle'
-    | 'checking'
-    | 'up_to_date'
-    | 'available'
-    | 'updating'
-    | 'applied'
-    | 'restart_required'
-    | 'error';
+    'idle' | 'checking' | 'up_to_date' | 'available' | 'updating' | 'applied' | 'restart_required' | 'error';
   errorMessage?: string;
 }
 
 async function fetchUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | null> {
   const res = await fetch('/api/dongleya/updates', { signal });
-  return res.ok ? (await res.json() as UpdateStatus) : null;
+  return res.ok ? ((await res.json()) as UpdateStatus) : null;
 }
 
 async function postUpdateAction(
@@ -36,7 +29,7 @@ async function postUpdateAction(
     body: JSON.stringify(body),
     signal,
   });
-  return res.ok ? (await res.json() as UpdateStatus) : null;
+  return res.ok ? ((await res.json()) as UpdateStatus) : null;
 }
 
 export function DongleyaUpdateSection({ t }: TranslatedProps) {
@@ -119,28 +112,31 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
   const isError = localError || status.state === 'error';
 
   return (
-    <div style={styles.divider}>
-      <div style={styles.row}>
-        <div style={styles.meta}>
-          <span style={styles.title}>{t('updateSectionTitle')}</span>
-          <span style={styles.caption}>
+    <div className="dly-update-divider">
+      <div className="dly-update-row">
+        <div className="dly-update-meta">
+          <span className="dly-update-title">{t('updateSectionTitle')}</span>
+          <span className="dly-update-caption">
             {t('updateCurrentVersion', { version: status.installedVersion })}
             {stateBadge ? ` · ${stateBadge}` : ''}
           </span>
         </div>
 
-        <div style={styles.actions}>
-          <label style={styles.toggle}>
+        <div className="dly-update-actions">
+          <label className="dly-update-toggle">
             <input
               type="checkbox"
               checked={status.autoUpdate}
               disabled={busy !== undefined}
               onChange={(event) => void toggleAuto(event.currentTarget.checked)}
             />
-            <span>{t('updateAutoLabel')}</span>
+            <span title={t('updateAutoHint')}>{t('updateAutoLabel')}</span>
           </label>
 
-          {status.hasUpdate && status.canSelfUpdate && status.state !== 'applied' && status.state !== 'restart_required' ? (
+          {status.hasUpdate &&
+          status.canSelfUpdate &&
+          status.state !== 'applied' &&
+          status.state !== 'restart_required' ? (
             <button
               type="button"
               className="dongleya-primary"
@@ -153,7 +149,9 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
             <button
               type="button"
               className="dongleya-secondary"
-              disabled={busy !== undefined || status.state === 'applied' || status.state === 'restart_required'}
+              disabled={
+                busy !== undefined || status.state === 'applied' || status.state === 'restart_required'
+              }
               onClick={() => void runCheck()}
             >
               {busy === 'check' ? t('updateChecking') : t('updateCheckBtn')}
@@ -162,59 +160,15 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
         </div>
       </div>
 
-      <p style={styles.hint}>{t('updateAutoHint')}</p>
-
       {status.hasUpdate && !status.canSelfUpdate ? (
-        <p style={styles.hint}>{t('updateCannotSelf')}</p>
+        <p className="dly-update-hint">{t('updateCannotSelf')}</p>
       ) : null}
 
       {isError ? (
-        <p role="alert" style={styles.error}>
-          {status.errorMessage || t('updateFailed')}
+        <p role="alert" className="dly-update-error">
+          {t('updateFailed')}
         </p>
       ) : null}
     </div>
   );
 }
-
-const styles = {
-  divider: {
-    borderTop: '.5px solid var(--dsw-alias-border-l2, rgba(127,127,127,.2))',
-    paddingTop: 10,
-    display: 'grid',
-    gap: 6,
-  },
-  row: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap' as const,
-    gap: 8,
-  },
-  meta: {
-    display: 'flex',
-    alignItems: 'baseline',
-    flexWrap: 'wrap' as const,
-    gap: 8,
-    minWidth: 0,
-  },
-  title: { fontSize: 13, fontWeight: 500 },
-  caption: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #888)' },
-  actions: {
-    display: 'flex',
-    alignItems: 'center',
-    flexWrap: 'wrap' as const,
-    gap: 10,
-  },
-  toggle: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 5,
-    fontSize: 12,
-    color: 'var(--dsw-alias-label-secondary, #888)',
-    cursor: 'pointer',
-    userSelect: 'none' as const,
-  },
-  hint: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #888)', margin: 0 },
-  error: { fontSize: 12, color: 'var(--dsw-alias-state-error-primary, #dc2626)', margin: 0 },
-} as const;

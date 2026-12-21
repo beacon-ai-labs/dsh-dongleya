@@ -1,0 +1,1226 @@
+import { useEffect, useState, useId, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  atComposer,
+  needsWebContext,
+  panelStart,
+  showLibrary,
+  type PanelRefs,
+  answerError,
+  answerFor,
+  contentLabel,
+  questionHeading,
+  retryMessage,
+  selection,
+  siteBadge,
+  type Draft,
+} from './display';
+import { Activity, Glyph, Heading, Works } from './presentation';
+import { activeWaits, answerSlot, displaySlots, receiptFor, scheduleView, withReceipt, type Timeline, type Receipt } from './history';
+import { answers, page, type View, type Action, type Question } from '../cloud';
+import { scopes, toolScopes, type Scope } from '../scopes';
+import { dictionaries, localeNamespace, type Translate, type MessageKey } from './i18n';
+import { requestLogin, safeAuthorizeUrl, loginErrorKey, LoginRequestError } from './login';
+
+const pending = new Map<string, Promise<View>>();
+export async function post(path: string, params: object): Promise<View> {
+  const body = JSON.stringify(params);
+  if (path === 'creation/view' && pending.has(body)) return pending.get(body)!;
+  const request = fetch('/api/dongleya/' + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    cache: 'no-store',
+  }).then(async (response) => {
+    if (!response.ok) throw new Error('unavailable');
+    return response.json();
+  });
+  if (path === 'creation/view') pending.set(body, request);
+  try {
+    return await request;
+  } finally {
+    if (path === 'creation/view') pending.delete(body);
+  }
+}
+function label(t: Translate, code: string) {
+  return Object.hasOwn(dictionaries.zh, code) ? t(code as MessageKey) : t('statusUnknown');
+}
+function Link({
+  url,
+  children,
+  className = 'dongleya-secondary',
+}: {
+  url?: string;
+  children: string;
+  className?: string;
+}) {
+  return url ? (
+    <a className={className} href={url} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ) : null;
+}
+const scopeCards = {
+  'creation:write': ['edit', 'scopeWrite', 'scopeCost'],
+  'creation:read': ['activity', 'scopeTrack', 'scopeProgress'],
+  'creation:stop': ['halt', 'scopeStop', 'scopeRound'],
+  'works:read': ['folder', 'works:read', 'scopeLibrary'],
+  'credits:read': ['coins', 'credits:read', 'scopeBalance'],
+} as const satisfies Record<Scope, readonly [Parameters<typeof Glyph>[0]['name'], MessageKey, MessageKey]>;
+
+export function ScopeChoice({
+  t,
+  selected,
+  change,
+  options = scopes,
+  required,
+  granted = [],
+  disabled = false,
+}: {
+  t: Translate;
+  selected: Scope[];
+  change: (s: Scope[]) => void;
+  options?: Scope[];
+  required?: Scope;
+  granted?: Scope[];
+  disabled?: boolean;
+}) {
+  return (
+    <div className="dly-grant">
+      <strong>{t(required ? 'scopeHeading' : 'scopeChoice')}</strong>
+      <small>{t(granted.length || required ? 'chooseAccess' : 'basicIncluded')}</small>
+      {['creation', 'account'].map((group) => {
+        const items = options.filter((s) => s.startsWith('creation:') === (group === 'creation'));
+        if (!items.length) return null;
+        const groupName = t(group === 'creation' ? 'scopeCreation' : 'scopeAccount');
+        return (
+          <div key={group} className="dly-scope-row" role="group" aria-label={groupName}>
+            {options.length === scopes.length && <span>{groupName}</span>}
+            <div className="dly-scope-grid">
+              {items.map((s) => {
+                const [icon, title, detail] = scopeCards[s];
+                const existing = granted.includes(s);
+                const checked = selected.includes(s);
+                return (
+                  <label key={s} className="dly-scope" data-granted={existing}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={disabled || s === required || existing}
+                      onChange={(e) =>
+                        change(e.target.checked ? [...selected, s] : selected.filter((v) => v !== s))
+                      }
+                    />
+                    <Glyph name={icon} />
+                    <span>
+                      {t(title)}
+                      <small>
+                        {t(detail)}
+                        {existing
+                          ? ' · ' + t('keepAccess')
+                          : required === s
+                            ? ' · ' + t('scopeRequired')
+                            : ''}
+                      </small>
+                    </span>
+                    {checked && (
+                      <i>
+                        <Glyph name="check" />
+                      </i>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+      {selected.includes('creation:write') && !selected.includes('creation:read') && (
+        <small>{t('noTrack')}</small>
+      )}
+    </div>
+  );
+}
+function QuestionForm({
+  qs,
+  children,
+  t,
+  send,
+  busy,
+}: {
+  qs: Question[];
+  children: React.ReactNode;
+  t: Translate;
+  send: (a: unknown) => void;
+  busy: boolean;
+}) {
+  const [draft, set] = useState<Draft[]>(() => qs.map(() => ({ ids: [], text: new Map() })));
+  const [bad, error] = useState(-1);
+  const [index, go] = useState(0);
+  const [folded, fold] = useState(false);
+  const costId = useId();
+  const lastQuestion = index === qs.length - 1;
+  function move(i: number) {
+    error(-1);
+    go(i);
+  }
+  function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const fields = e.currentTarget.querySelectorAll('fieldset');
+    const raw = qs.map((q, i) => answerFor(q, draft[i]));
+    for (let i = 0; i <= index; i++) {
+      try {
+        answers([qs[i]], [raw[i]]);
+      } catch {
+        error(i);
+        go(i);
+        requestAnimationFrame(() => (fields[i]?.querySelector('textarea') ?? fields[i])?.focus());
+        return;
+      }
+    }
+    error(-1);
+    if (index < qs.length - 1) move(index + 1);
+    else send(answers(qs, raw));
+  }
+  return (
+    <form className="dly-ask" onSubmit={submit}>
+      <div className="dly-ask-scroll" key={index} hidden={folded}>
+        {children}
+        {qs.map((q, i) => {
+          const d = draft[i];
+          const option = selection(q, d);
+          const input = option?.input;
+          const key = option?.id ?? '';
+          const edit = (next: Draft) => {
+            if (bad === i) error(-1);
+            set((old) => old.map((v, index) => (i === index ? next : v)));
+          };
+          const heading = questionHeading(q.header, i, qs.length);
+          const textField = (
+            <label className="dly-note-input">
+              {input?.label ?? t(input || d.ids.length ? 'extraText' : 'writeAnswer')}
+              {input?.required && ' *'}
+              <textarea
+                rows={2}
+                maxLength={input?.max_length ?? 2000}
+                placeholder={input?.placeholder}
+                aria-required={input?.required}
+                aria-invalid={bad === i}
+                value={d.text.get(key) ?? ''}
+                onChange={(e) => edit({ ...d, text: new Map(d.text).set(key, e.target.value) })}
+              />
+            </label>
+          );
+          return (
+            <fieldset key={q.id} hidden={index !== i} disabled={busy || index !== i} tabIndex={-1}>
+              {heading && <legend>{heading}</legend>}
+              <strong>{q.question}</strong>
+              {q.options.map((o) => (
+                <div key={o.id}>
+                  <label className="dly-option">
+                    <input
+                      type={q.multi_select ? 'checkbox' : 'radio'}
+                      name={q.id}
+                      checked={d.ids.includes(o.id)}
+                      disabled={
+                        q.multi_select &&
+                        !d.ids.includes(o.id) &&
+                        (d.ids.length >= 4 || Boolean(option && o.input))
+                      }
+                      onChange={(e) =>
+                        edit({
+                          ...d,
+                          ids: !q.multi_select
+                            ? [o.id]
+                            : e.target.checked
+                              ? [...d.ids, o.id]
+                              : d.ids.filter((id) => id !== o.id),
+                        })
+                      }
+                    />
+                    <span>
+                      {o.label}
+                      {o.description && <small>{o.description}</small>}
+                    </span>
+                  </label>
+                  {option === o && textField}
+                </div>
+              ))}
+              {!option && q.options.length > 0 && (
+                <button
+                  type="button"
+                  className="dly-text-link"
+                  aria-expanded={!!d.expanded}
+                  onClick={() => edit({ ...d, expanded: !d.expanded })}
+                >
+                  {t(d.expanded ? 'hideNote' : d.ids.length ? 'addNote' : 'writeAnswer')}
+                </button>
+              )}
+              {!option && (d.expanded || !q.options.length) && textField}
+              {bad === i && <p role="alert">{t(answerError(q, d))}</p>}
+            </fieldset>
+          );
+        })}
+      </div>
+      {!folded && lastQuestion && (
+        <div className="dly-cost dly-answer-cost" id={costId}>
+          <Glyph name="info" />
+          <span>{t('answerCost')}</span>
+        </div>
+      )}
+      <div className="dly-row dly-question-nav">
+        <button
+          type="button"
+          className="dly-text-link dly-fold"
+          aria-expanded={!folded}
+          onClick={() => fold(!folded)}
+        >
+          {t(folded ? 'showQuestions' : 'foldQuestions')} <Glyph name="down" />
+        </button>
+        {!folded && (
+          <>
+            {index > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                className="dongleya-secondary"
+                onClick={() => move(index - 1)}
+              >
+                {t('previousQuestion')}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={busy}
+              className="dongleya-primary"
+              aria-describedby={lastQuestion ? costId : undefined}
+            >
+              {t(lastQuestion ? 'submitAnswer' : 'nextQuestion')}
+            </button>
+          </>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function Connect({
+  v,
+  session,
+  t,
+  refresh,
+}: {
+  v: View;
+  session: string;
+  t: Translate;
+  refresh: () => void;
+}) {
+  const options = v.required === 'creation:write' ? scopes.slice(0, 3) : v.required ? [v.required] : [];
+  const [selected, set] = useState<Scope[]>(options);
+  const [detach, allow] = useState(false);
+  const [notice, show] = useState<MessageKey>();
+  const [attempt, track] = useState<string>();
+  const [authorize, setAuthorize] = useState<string>();
+  const [busy, lock] = useState(false);
+  async function login() {
+    lock(true);
+    let tab: Window | null = null;
+    try {
+      let attempt_id = attempt;
+      if (!attempt) {
+        if (!('dshDesktop' in window)) tab = window.open('about:blank', '_blank');
+        if (tab) tab.opener = null;
+        const start = await requestLogin('start', v.base_url, undefined, {
+          session,
+          ref: v.task_ref,
+          nonce: v.buttons?.authorize,
+          revision: v.revision,
+          scopes: selected,
+          allowDetach: detach,
+        });
+        if (start.status === 'signed_in') {
+          tab?.close();
+          show('linkedCloud');
+          return;
+        }
+        const href = safeAuthorizeUrl(start);
+        if (!href || !start.attempt_id) throw new Error();
+        attempt_id = start.attempt_id;
+        track(attempt_id);
+        setAuthorize(href);
+        if (tab) tab.location.replace(href);
+        else window.open(href, '_blank', 'noopener,noreferrer');
+        tab = null;
+        show('loginPendingNotice');
+      }
+      const status = await requestLogin('check', v.base_url, undefined, { attempt_id });
+      if (status.status === 'signed_in') {
+        show('linkedCloud');
+        track(undefined);
+      }
+    } catch (e) {
+      tab?.close();
+      show(e instanceof LoginRequestError ? loginErrorKey(e.code) : 'loginFailed');
+      track(undefined);
+      refresh();
+    } finally {
+      lock(false);
+    }
+  }
+  if (v.fixed) return <p>{t('fixedCloud')}</p>;
+  if (notice === 'linkedCloud') return <p>{t(notice)}</p>;
+  return (
+    <div className="dly-connect">
+      <ScopeChoice
+        t={t}
+        options={options}
+        selected={selected}
+        change={set}
+        required={v.required}
+        disabled={busy || !!attempt}
+      />
+      {v.status === 'scope_required' && <p>{t('rotateCloud')}</p>}
+      {notice === 'active_tasks' && (
+        <label>
+          <input type="checkbox" checked={detach} onChange={(e) => allow(e.target.checked)} />
+          {t('detachCloud')}
+        </label>
+      )}
+      <div className="dly-row">
+        <button className="dongleya-primary" disabled={busy} onClick={login}>
+          {t(attempt ? 'loginCheckStatus' : 'accountConnect')}
+        </button>
+        {attempt && (
+          <button
+            className="dongleya-secondary"
+            disabled={busy}
+            onClick={async () => {
+              await requestLogin('cancel', v.base_url, undefined, { attempt_id: attempt }).catch(() => {});
+              show('loginDenied');
+              track(undefined);
+              refresh();
+            }}
+          >
+            {t('cancelCloud')}
+          </button>
+        )}
+      </div>
+      {attempt && authorize && (
+        <Link url={authorize} className="dly-text-link">
+          {t('goAuthorize')}
+        </Link>
+      )}
+      {notice && <p role="status">{t(notice)}</p>}
+    </div>
+  );
+}
+
+const buttons: Partial<Record<Action, MessageKey>> = {
+  confirmCreate: 'startCloud',
+  dismiss: 'cancelCloud',
+  stop: 'stopCloud',
+  cancelWait: 'pauseCloud',
+  retrySame: 'retryCloud',
+  resume: 'resumeCloud',
+  refresh: 'refreshCloud',
+};
+// Only one mounted surface owns the form. A collapsed tool view can hand it to the panel.
+// The wait tool may finish before the user answers. Keep only live references in the dock.
+const dockRefs = new Map<string, { session: string; ref: string }>();
+function useDockRef(session: string, ref?: string) {
+  const id = useId();
+  useEffect(() => {
+    if (!ref) return;
+    dockRefs.set(id, { session, ref });
+    notify();
+    return () => {
+      dockRefs.delete(id);
+      notify();
+    };
+  }, [session, id, ref]);
+}
+
+const mounts = new Map<string, Map<string, number>>();
+const watchers = new Set<() => void>();
+function notify() {
+  watchers.forEach((f) => f());
+}
+function subscribe(f: () => void) {
+  watchers.add(f);
+  return () => {
+    watchers.delete(f);
+  };
+}
+function useOwner(ref: string | undefined, priority: number) {
+  const id = useId();
+  useEffect(() => {
+    if (!ref) return;
+    const group = mounts.get(ref) ?? new Map();
+    group.set(id, priority);
+    mounts.set(ref, group);
+    notify();
+    return () => {
+      group.delete(id);
+      if (!group.size) mounts.delete(ref);
+      notify();
+    };
+  }, [ref, priority, id]);
+  return useSyncExternalStore(subscribe, () => {
+    const group = ref && mounts.get(ref);
+    if (!group) return false;
+    return [...group.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] === id;
+  });
+}
+type Props = {
+  settings?: () => void;
+  session: string;
+  call?: string;
+  refId?: string;
+  t: Translate;
+  open?: (ref: string) => void;
+  panel?: boolean;
+  inactive?: boolean;
+  query?: string;
+  nextPage?: (cursor: string) => void;
+  tail?: boolean;
+  wasQuestion?: boolean;
+  questionRound?: string;
+  phase?: string;
+  saved?: Receipt;
+  dock?: boolean;
+};
+function Panel({ refId, session, t, saved, settings }: Props) {
+  const [refs, change] = useState<PanelRefs>();
+  const [query, search] = useState('');
+  const [failed, fail] = useState(false);
+  const [busy, lock] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let live = true;
+    post('creation/view', { ref: refId, session })
+      .then((v) => {
+        if (!live) return;
+        change(panelStart(v));
+        search(v.query ?? '');
+      })
+      .catch(() => {
+        if (live) fail(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [session, refId, attempt]);
+  if (!refs)
+    return (
+      <div className="dly-empty">
+        {failed ? (
+          <button
+            className="dongleya-secondary"
+            onClick={() => {
+              fail(false);
+              retry((n) => n + 1);
+            }}
+          >
+            {t('refreshCloud')}
+          </button>
+        ) : (
+          t('working')
+        )}
+      </div>
+    );
+  const state = refs;
+  const library = state.tab === 'library';
+  async function load(cursor?: string) {
+    if (busy) return;
+    lock(true);
+    fail(false);
+    try {
+      const next = await post('works', {
+        session,
+        ref: state.library ?? refId,
+        query: query.trim() || undefined,
+        cursor,
+      });
+      change((old) => old && showLibrary(old, next.task_ref));
+    } catch {
+      fail(true);
+    } finally {
+      lock(false);
+    }
+  }
+  const props = { settings, session, t, panel: true, saved };
+  return (
+    <section className="dly-panel">
+      <div className="dly-tabs" role="group" aria-label={t('panelTitle')}>
+        <button aria-pressed={!library} onClick={() => change({ ...state, tab: 'task' })}>
+          {t('myTasks')}
+        </button>
+        <button
+          aria-pressed={library}
+          onClick={() => {
+            change({ ...state, tab: 'library' });
+            if (!state.library && !busy) void load();
+          }}
+        >
+          {t('openWorks')}
+        </button>
+      </div>
+      <div hidden={library}>
+        {state.task ? (
+          <Card {...props} inactive={library} refId={state.task} />
+        ) : (
+          <p className="dly-empty">{t('noTasks')}</p>
+        )}
+      </div>
+      <div hidden={!library}>
+        <form
+          className="dly-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void load();
+          }}
+        >
+          <input
+            type="search"
+            maxLength={100}
+            value={query}
+            disabled={busy}
+            aria-label={t('searchCloud')}
+            placeholder={t('searchCloud')}
+            onChange={(e) => search(e.target.value)}
+          />
+          <button className="dongleya-secondary" disabled={busy}>
+            {t('searchAction')}
+          </button>
+        </form>
+        {failed && <p role="alert">{t('worksFailed')}</p>}
+        {busy && (
+          <p className="dly-empty" role="status">
+            {t('checking')}
+          </p>
+        )}
+        {state.library && !busy && (
+          <Card
+            key={state.library}
+            {...props}
+            refId={state.library}
+            inactive={!library}
+            query={query}
+            nextPage={load}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+function DockMenu({ label, children }: { label: string; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        className="dly-text-link dly-dock-toggle"
+        aria-controls={id}
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {label}
+        <Glyph name="down" />
+      </button>
+      <div id={id} className="dly-dock-details" hidden={!expanded}>
+        {children}
+      </div>
+    </>
+  );
+}
+
+function AnswerSummary({ slot, rows, title }: {
+  slot: ReturnType<typeof answerSlot>;
+  rows: NonNullable<View['answerHistory']>[number];
+  title: string;
+}) {
+  const owned = useOwner(slot.priority ? slot.key : undefined, slot.priority);
+  if (!owned) return null;
+  return (
+    <section className="dly-card dly-answered">
+      <strong><Glyph name="check" />{title}</strong>
+      <dl>
+        {rows.map((row, j) => (
+          <div key={j}>
+            <dt>{row.title}</dt>
+            <dd>{row.values.join(' · ')}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function Card({
+  settings,
+  session,
+  call,
+  refId,
+  t,
+  open,
+  panel,
+  inactive,
+  query,
+  nextPage,
+  tail,
+  wasQuestion,
+  questionRound,
+  phase,
+  saved,
+  dock,
+}: Props) {
+  const [live, set] = useState<View>();
+  const [busy, lock] = useState(false);
+  const [error, show] = useState<MessageKey>();
+  const [tick, rerender] = useState(0);
+  const [focus, select] = useState(refId);
+  const refresh = () => rerender((n) => n + 1);
+  useEffect(() => {
+    if (inactive) return;
+    let cancelled = false, failures = 0, ref = focus;
+    let unsubscribe: (() => void) | undefined;
+    async function load() {
+      if (cancelled) return;
+      if (!document.hidden) {
+        try {
+          const next = await post('creation/view', ref ? { session, ref } : { session, call });
+          if (cancelled || next.schemaVersion !== 2 || next.kind !== 'cloud') return;
+          ref = next.task_ref;
+          set(next);
+          failures = 0;
+          if (
+            !next.busy &&
+            !next.retry_after_sec &&
+            (next.paused ||
+              !['checking', 'pending_confirmation', 'submitting', 'needs_input', 'running'].includes(
+                next.status,
+              ))
+          )
+            return;
+        } catch {
+          if (cancelled) return;
+          if (++failures >= 4) {
+            show('history');
+            set(undefined);
+            return;
+          }
+        }
+      }
+      if (ref && !failures) unsubscribe = scheduleView(session, ref, load);
+      else {
+        const timer = setTimeout(load, failures ? 450 : 1800);
+        unsubscribe = () => clearTimeout(timer);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, [session, call, focus, tick, phase, inactive]);
+  const v = live && withReceipt(live, saved);
+  const interactive = v && atComposer(v);
+  useDockRef(session, !dock && !panel && interactive ? v.task_ref : undefined);
+  const visible = !inactive && (!dock || interactive);
+  const slots = v && displaySlots(session, v);
+  // Prefer the result turn for the work and the question turn for its answers.
+  const resultTurn =
+    tail && saved && saved.round_id === v?.round_id && v?.status === 'completed' && v.works?.length;
+  const priority = dock ? 6 : resultTurn ? 5 : tail ? 4 : panel ? 2 : 1;
+  const owned = useOwner(visible ? slots?.card : undefined, priority);
+  const resolved = wasQuestion && v?.status === 'completed';
+  const group = visible && !dock && !panel ? slots?.answers : undefined;
+  const summary = group && v?.answerHistory?.map((rows, i) => {
+    const origin = v.answerOrigins?.[i];
+    const slot = origin
+      ? answerSlot(group, origin, refId, questionRound, !!tail)
+      : { key: group + '/' + i, priority: wasQuestion ? 3 : tail ? 2 : 1 };
+    if (!slot.priority) return null;
+    const title = t(resolved && !owned ? 'answeredCompleted' : 'answeredCloud');
+    return <AnswerSummary key={slot.key} slot={slot} rows={rows} title={title} />;
+  }).filter(Boolean);
+  if (v && !owned && !panel) {
+    if (visible && resolved && !summary?.length)
+      return (
+        <div className="dly-resolved">
+          <Glyph name="check" />
+          {t('completedAfterQuestion')}
+        </div>
+      );
+    return summary || null;
+  }
+  if (!v) return dock ? null : <div className="dly-card">{t(error ?? 'working')}</div>;
+  const view = v;
+  async function act(action: Action, answers?: unknown) {
+    lock(true);
+    show(undefined);
+    try {
+      await post('creation/act', {
+        session,
+        ref: view.task_ref,
+        revision: view.revision,
+        nonce: view.buttons?.[action],
+        action,
+        answers,
+      });
+    } catch {
+      show('staleCloud');
+    } finally {
+      lock(false);
+      refresh();
+    }
+  }
+  async function list(cursor?: string) {
+    lock(true);
+    show(undefined);
+    try {
+      const next = await post('works', {
+        session,
+        ref: view.task_ref,
+        query: view.query,
+        cursor,
+      });
+      set(undefined);
+      select(next.task_ref);
+    } catch {
+      show('staleCloud');
+    } finally {
+      lock(false);
+    }
+  }
+  const title = resolved
+    ? t('completedAfterQuestion')
+    : label(t, v.paused && v.status === 'running' ? 'paused' : v.status);
+  const showSite = siteBadge(v.base_url, v.status);
+  const complete = v.status === 'completed' && !!v.works?.length;
+  const taskUrl = v.task_id && page(v.web_url, v.base_url, v.task_id, 'chat');
+  const asking = owned && v.status === 'needs_input' && !!v.questions && !!v.buttons?.answer;
+  const compact = dock && v.status === 'running';
+  const taskInDetails = complete || v.status === 'running';
+  const controls = (
+    <div className="dly-row">
+      {(Object.keys(buttons) as Action[])
+        .filter((a) => v.buttons?.[a] && !(a === 'refresh' && complete) && (!compact || a === 'stop'))
+        .map((a) => (
+          <button
+            key={a}
+            type="button"
+            disabled={busy}
+            className={
+              ['confirmCreate', 'resume', 'retrySame'].includes(a) ? 'dongleya-primary' : 'dongleya-secondary'
+            }
+            onClick={() => void act(a)}
+          >
+            {a === 'stop' && <Glyph name="stop" />}
+            {a === 'refresh' && <Glyph name="refresh" />}
+            {t(buttons[a]!)}
+          </button>
+        ))}
+      {v.next_cursor && (!panel || query?.trim() === (v.query ?? '')) && (
+        <button
+          className="dongleya-secondary"
+          disabled={busy}
+          onClick={() => (nextPage ? nextPage(v.next_cursor!) : void list(v.next_cursor))}
+        >
+          {t('nextCloud')}
+        </button>
+      )}
+      {!taskInDetails && !asking && (
+        <Link className="dly-text-link" url={taskUrl}>
+          {t('openTask')}
+        </Link>
+      )}
+    </div>
+  );
+  const details = (
+    <div className="dly-meta">
+      {asking && controls}
+      {compact && (
+        <div className="dly-row dly-account-links">
+          <Link className="dly-text-link" url={taskUrl}>{t('openTask')}</Link>
+          {open && (
+            <button type="button" className="dly-text-link" onClick={() => open(v.task_ref)}>
+              {t('openPanel')}
+            </button>
+          )}
+          {v.buttons?.cancelWait && (
+            <button type="button" className="dly-text-link" disabled={busy} onClick={() => void act('cancelWait')}>
+              {t('pauseCloud')}
+            </button>
+          )}
+        </div>
+      )}
+      {(complete || compact) && <Activity v={v} t={t} />}
+      {!showSite && <span>{new URL(v.base_url).host}</span>}
+      {v.task_id && (
+        <span>
+          {t('taskId')} <code>{v.task_id}</code>
+        </span>
+      )}
+      {v.round_id && (
+        <span>
+          {t('roundId')} <code>{v.round_id}</code>
+        </span>
+      )}
+      <div className="dly-row dly-account-links">
+        {complete && v.buttons?.refresh && (
+          <button disabled={busy} className="dly-text-link" onClick={() => void act('refresh')}>
+            {t('refreshCloud')}
+          </button>
+        )}
+        {taskInDetails && !compact && (
+          <Link className="dly-text-link" url={taskUrl}>
+            {t('openTask')}
+          </Link>
+        )}
+        {settings && (
+          <button type="button" className="dly-text-link" onClick={settings}>
+            {t('openSettingsCloud')}
+          </button>
+        )}
+        <Link className="dly-text-link" url={v.base_url + '/tokens'}>
+          {t('tokens')}
+        </Link>
+      </div>
+      <small>{t('sameAccount')}</small>
+    </div>
+  );
+  return (
+    <>
+      {summary}
+      <section
+        className="dly-card"
+        data-tool="dongleya-cloud"
+        data-compact={compact || undefined}
+        data-status={v.status}
+        data-dock={dock || undefined}
+      >
+        <Heading t={t} v={v} status={title} compact={compact} open={compact ? undefined : open} />
+        {showSite && <small className="dly-site">{showSite}</small>}
+        {panel && !nextPage && !!v.recent?.length && (v.recent.length > 1 || !v.task_id) && (
+          <select
+            className="dongleya-secondary"
+            aria-label={t('recentTasks')}
+            value={v.recent.find((r) => r.task === v.task_id)?.ref ?? ''}
+            onChange={(e) => {
+              set(undefined);
+              select(e.target.value);
+              show(undefined);
+            }}
+          >
+            {!v.task_id && (
+              <option disabled value="">
+                {t('recentTasks')}
+              </option>
+            )}
+            {v.recent.map((r, i) => (
+              <option key={r.ref} value={r.ref}>
+                {t('taskNumber', { number: v.recent!.length - i })} · {label(t, r.status)} ·{' '}
+                {new Date(r.updated).toLocaleTimeString()}
+              </option>
+            ))}
+          </select>
+        )}
+        {v.status === 'outcome_unknown' && v.buttons?.retrySame && <strong>{t('cost')}</strong>}
+        {v.prompt && (
+          <>
+            <div className="dly-request" tabIndex={0}>
+              {v.prompt}
+            </div>
+            <div className="dly-cost">
+              <Glyph name="info" />
+              <span>
+                {v.content_mode && <b>{contentLabel(t, v.content_mode)} · </b>}
+                {t('cost')}
+              </span>
+            </div>
+          </>
+        )}
+        {v.tracking === false && v.tool === 'create_task' && <div>{t('writeOnly')}</div>}
+        <Works v={v} t={t} />
+        {!complete && !compact && !asking && <Activity v={v} t={t} />}
+        {v.credits !== undefined && (
+          <div className="dly-balance">
+            <div>
+              <strong>{v.nickname?.trim() || t('unnamedAccount')}</strong>
+              <small>{t('creditsCloud')}</small>
+            </div>
+            <b>{v.credits}</b>
+          </div>
+        )}
+        {v.paused && ['running', 'paused', 'submitted'].includes(v.status) && <p>{t('pausedCloud')}</p>}
+        {(v.code || v.error_code) && (
+          <div role="alert">
+            {v.status === 'scope_required' && v.required ? t(v.required) : label(t, v.code || v.error_code!)}{' '}
+            {retryMessage(t, v.retry_after_sec)}
+          </div>
+        )}
+        {!v.round_id && v.status === 'needs_input' && v.code !== 'ROUND_REQUIRED' && (
+          <p>{t('ROUND_REQUIRED')}</p>
+        )}
+        {owned && v.round_id && v.questions && v.buttons?.answer && (
+          <QuestionForm
+            key={v.round_id + JSON.stringify(v.questions)}
+            qs={v.questions}
+            t={t}
+            busy={busy}
+            send={(a) => void act('answer', a)}
+          >
+            <div className="dly-context">
+              {v.text?.trim() && (
+                <div className="dly-brief" aria-label={t('questionContext')}>
+                  {v.text}
+                </div>
+              )}
+              {needsWebContext(v.questions!) && <small>{t('questionSource')}</small>}
+              <Link url={taskUrl} className="dly-text-link">
+                {t('openTask')}
+              </Link>
+            </div>
+          </QuestionForm>
+        )}
+        {owned && (v.buttons?.authorize || (v.fixed && v.required)) && (
+          <Connect key={v.task_ref} v={v} session={session} t={t} refresh={refresh} />
+        )}
+        {((v.fixed && v.required) ||
+          v.status === 'insufficient_credits' ||
+          v.code === 'CREATION_DAILY_BUDGET_REACHED') && (
+          <div className="dly-row">
+            {settings && v.fixed && (
+              <button className="dongleya-secondary" onClick={settings}>
+                {t('openSettingsCloud')}
+              </button>
+            )}
+            <Link className="dly-text-link" url={v.base_url + '/tokens'}>
+              {t('tokens')}
+            </Link>
+          </div>
+        )}
+        {error && <div role="alert">{t(error)}</div>}
+        {!asking && controls}
+        {compact ? (
+          <DockMenu label={t('dockMore')}>{details}</DockMenu>
+        ) : (
+          <details className="dly-more">
+            <summary>
+              <Glyph name="down" />
+              {t(asking ? 'moreActions' : v.task_id ? 'taskDetails' : 'moreCloud')}
+            </summary>
+            {details}
+          </details>
+        )}
+      </section>
+    </>
+  );
+}
+export function registerCloud(ctx: any, t: Translate) {
+  const kind = 'dongleya-creation';
+  const resource = 'dsh-resource://dongleya-work/';
+  let sequence = 0;
+  const settings = () => ctx.get?.('pluginNavigation')?.openBundle('dsh-dongleya');
+  const navigation = () => (ctx.get?.('pluginNavigation') ? settings : undefined);
+  // The panel shares only mounted, read-only receipts. Tab navigation stores just a reference.
+  const receipts = new Map<string, Receipt>();
+  function Tail({ saved, ...props }: Props) {
+    useEffect(() => {
+      if (!saved) return;
+      receipts.set(saved.task_ref, saved);
+      notify();
+      return () => {
+        if (receipts.get(saved.task_ref) === saved) {
+          receipts.delete(saved.task_ref);
+          notify();
+        }
+      };
+    }, [saved]);
+    return <Card {...props} saved={saved} tail />;
+  }
+  function openFor(sessionId: string) {
+    const right = ctx.get?.('sidebarRight');
+    if (!right) return;
+    return (ref: string) => {
+      if (right.mounted.getSnapshot() !== sessionId) return;
+      const serial = String(++sequence);
+      const params = { ref, session: sessionId, serial };
+      if (right.openResource) right.openResource(resource + ref, { kind, params });
+      else right.openTab(kind, { params });
+    };
+  }
+  for (const name of Object.keys(toolScopes)) {
+    ctx.slots.inject('tool.call.toolview', () =>
+      ctx.slots.register(
+        { name: 'tool.call.toolview', key: 'dongleya_' + name, locale: localeNamespace },
+        (p: any) => {
+          const open = openFor(p.sessionId);
+          return (
+            <Card
+              settings={navigation()}
+              key={p.sessionId + p.callId}
+              call={p.callId}
+              session={p.sessionId}
+              phase={p.phase}
+              open={open}
+              t={p.t ?? t}
+            />
+          );
+        },
+      ),
+    );
+  }
+  ctx.inject?.(['uiConversation'], (c: any) => {
+    function WaitDock(p: any) {
+      const calls = p.useChat((snapshot: any) => snapshot.legacy?.runningCalls);
+      const session = p.sessionId ?? p.session?.id;
+      const refs = useSyncExternalStore(subscribe, () =>
+        JSON.stringify([
+          ...new Set([...dockRefs.values()].filter((r) => r.session === session).map((r) => r.ref)),
+        ]),
+      );
+      if (!session) return null;
+      const waits = activeWaits(calls);
+      const active: string[] = JSON.parse(refs);
+      if (!waits.length && !active.length) return null;
+      return (
+        <div className="dly-dock">
+          {active.map((ref) => (
+            <Card
+              key={session + '/' + ref}
+              dock
+              session={session}
+              refId={ref}
+              open={openFor(session)}
+              t={p.t ?? t}
+            />
+          ))}
+          {waits.map((call) => (
+            <Card key={call} dock session={session} call={call} open={openFor(session)} t={p.t ?? t} />
+          ))}
+        </div>
+      );
+    }
+    c.slots.inject('conversation.input.dock', () =>
+      c.slots.register(
+        { name: 'conversation.input.dock', id: 'dongleya-progress', locale: localeNamespace },
+        (p: any) => (typeof p.useChat === 'function' ? <WaitDock {...p} /> : null),
+      ),
+    );
+    const kind = 'dongleya-cloud-results';
+    function extract(e: any): View | undefined {
+      if (e.type !== 'tool/result' || e.data?.message?.isError) return;
+      for (const part of e.data?.message?.content ?? []) {
+        if (part.type !== 'text' || typeof part.text !== 'string') continue;
+        const marker = '\n[dongleya-card]';
+        const at = part.text.lastIndexOf(marker);
+        if (at < 0) continue;
+        try {
+          const v = JSON.parse(part.text.slice(at + marker.length));
+          if (
+            v.kind === 'cloud' &&
+            v.schemaVersion === 2 &&
+            typeof v.task_ref === 'string' &&
+            Object.hasOwn(toolScopes, v.tool)
+          )
+            return v;
+        } catch {
+          return;
+        }
+      }
+    }
+    function collect(cards: Timeline, e: any) {
+      const v = extract(e);
+      if (v)
+        cards.set(v.base_url + '/' + (v.task_id || v.task_ref), {
+          ref: v.task_ref,
+          receipt: receiptFor(v),
+          wasQuestion: v.status === 'needs_input',
+          questionRound: v.status === 'needs_input' ? v.round_id : undefined,
+        });
+      return cards;
+    }
+    c.uiConversation.events.register({
+      kind,
+      match(e: any) {
+        return extract(e) ? { id: String(e.data.turn), role: 'start' } : null;
+      },
+      start(_: unknown, { event }: any) {
+        return collect(new Map(), event);
+      },
+      update({ state }: any, { event }: any) {
+        return collect(new Map(state), event);
+      },
+      buildLocationData({ id, state }: any, scope: string) {
+        return scope === 'turn' && state?.size
+          ? { kind: 'turn', turn: Number(id), key: kind, value: state }
+          : null;
+      },
+    });
+    c.slots.inject('conversation.chat.turnTail', () =>
+      c.slots.register(
+        { name: 'conversation.chat.turnTail', id: kind, locale: localeNamespace },
+        (p: any) => {
+          const cards: Timeline | undefined = p.turn?.data?.get(kind);
+          if (!cards || !p.sessionId) return null;
+          return [...cards.values()].map(({ ref, receipt, wasQuestion, questionRound }) => (
+            <Tail
+              settings={navigation()}
+              key={p.sessionId + ref}
+              session={p.sessionId}
+              refId={ref}
+              saved={receipt}
+              wasQuestion={wasQuestion}
+              questionRound={questionRound}
+              t={p.t ?? t}
+              open={openFor(p.sessionId)}
+            />
+          ));
+        },
+      ),
+    );
+  });
+  ctx.inject?.(['sidebarRightTabs', 'sidebarRight'], (c: any) => {
+    c.sidebarRightTabs.register({
+      id: kind,
+      kind,
+      patterns: [resource + '**'],
+      title: () => t('panelTitle'),
+    });
+    c.slots.inject('sidebar.right.pane.tab', () =>
+      c.slots.register({ name: 'sidebar.right.pane.tab', key: kind, locale: localeNamespace }, (p: any) => {
+        const nav = p.useTabInfo()?.tab?.navigation;
+        const params = nav?.params;
+        const address = nav?.address;
+        const restored =
+          typeof address === 'string' && address.startsWith(resource) ? address.slice(resource.length) : '';
+        const ref = params?.ref ?? (/^[a-f0-9-]{36}$/.test(restored) ? restored : undefined);
+        const saved = useSyncExternalStore(subscribe, () => receipts.get(ref));
+        const mounted = c.sidebarRight.mounted;
+        const current = useSyncExternalStore(
+          (fn) => mounted.subscribe(fn),
+          () => mounted.getSnapshot(),
+        );
+        if (
+          !ref ||
+          typeof current !== 'string' ||
+          !current ||
+          (params?.session && current !== params.session)
+        )
+          return <p className="dly-empty">{(p.t ?? t)('reopenPanel')}</p>;
+        return (
+          <Panel
+            settings={navigation()}
+            key={JSON.stringify([current, ref, params?.serial])}
+            refId={ref}
+            saved={saved}
+            session={current}
+            t={p.t ?? t}
+          />
+        );
+      }),
+    );
+  });
+}

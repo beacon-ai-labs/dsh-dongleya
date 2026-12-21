@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { modules, site } from './cloud-fixtures.mjs';
+
+const {
+  contentModes,
+  dictionaries,
+  contentLabel,
+  atComposer,
+  needsWebContext,
+  headingKey,
+  siteBadge,
+  retryMessage,
+  questionHeading,
+  answerError,
+  answerFor,
+  answers,
+  panelStart,
+  showLibrary,
+  page,
+} = await modules('scopes', 'client/i18n', 'client/display', 'cloud');
+
+const translate =
+  (locale) =>
+  (key, params = {}) =>
+    dictionaries[locale][key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+const zh = translate('zh'),
+  en = translate('en');
+
+test('creation and work types are readable in both languages, including fallback formats', () => {
+  assert.equal(contentModes.length, 11);
+  for (const kind of [
+    ...contentModes,
+    'playground',
+    'html',
+    'game',
+    'picture_book',
+    'document',
+    'image',
+    'video',
+    'quiz-practice',
+    'knowledge-video',
+    'audio-explainer',
+    'visual-reading',
+  ]) {
+    assert.notEqual(contentLabel(zh, kind), zh('kind-other'));
+    assert.match(contentLabel(zh, kind), /[\p{Script=Han}]/u);
+    assert.notEqual(contentLabel(en, kind), en('kind-other'));
+    assert.match(contentLabel(en, kind), /^[A-Z0-9]/);
+  }
+  assert.equal(contentLabel(zh, 'interactive-simulation', 'playground'), '互动模拟');
+  assert.equal(contentLabel(en, 'picture_book'), 'Picture book');
+  assert.equal(contentLabel(zh, 'new-format', 'playground'), '互动作品');
+  assert.equal(contentLabel(zh, 'new-format'), '作品');
+  assert.equal(contentLabel(zh, '__proto__'), '作品');
+});
+test('status, origins and retry hints respect the initiating tool and locale', () => {
+  assert.equal(headingKey('get_account'), 'creditsHeading');
+  assert.equal(headingKey('list_works'), 'worksHeading');
+  assert.equal(headingKey('wait_task'), 'cloud');
+  for (const n of [undefined, 0, -1]) assert.equal(retryMessage(zh, n), '');
+  assert.equal(retryMessage(zh, 12), '12 秒后重试');
+  assert.equal(retryMessage(en, 12), 'Retry in 12s');
+});
+test('only authorization and paid decisions show the custom site outside details', () => {
+  for (const status of ['pending_confirmation', 'needs_input', 'login_required', 'scope_required', 'outcome_unknown']) {
+    assert.equal(siteBadge(site, status), 'example.invalid');
+    assert.equal(siteBadge('http://127.0.0.1:1234', status), '127.0.0.1:1234');
+    assert.equal(siteBadge('https://dongleya.qq.com/', status), undefined);
+  }
+  for (const status of ['running', 'submitted', 'completed', 'paused', 'account', 'works', 'error', 'stopped'])
+    assert.equal(siteBadge(site, status), undefined);
+});
+test('the dock distinguishes stopping cloud generation from cancelling a local wait', () => {
+  assert.equal(zh('stopCloud'), '停止云端生成');
+  assert.equal(en('stopCloud'), 'Stop cloud generation');
+  assert.notEqual(zh('stopCloud'), zh('pauseCloud'));
+  assert.equal(zh('dockMore'), '更多');
+  assert.equal(en('dockMore'), 'More');
+});
+test('question headings and validation omit empty punctuation and identify missing fields', () => {
+  assert.equal(questionHeading(undefined, 0, 1), '');
+  assert.equal(questionHeading('  ', 0, 2), '1 / 2');
+  assert.equal(questionHeading('Format', 0, 1), 'Format');
+  assert.equal(questionHeading('Format', 1, 3), '2 / 3 · Format');
+  const q = {
+    id: 'q',
+    ask_id: 'ask',
+    options: [{ id: 'plain' }, { id: 'extra', input: { required: true, max_length: 20 } }],
+  };
+  const draft = { ids: [], text: new Map([['', 'note']]) };
+  assert.equal(answerError(q, draft), 'questionEmpty');
+  assert.equal(answerFor(q, draft).text, undefined);
+  assert.equal(answerFor(q, { ...draft, expanded: true }).text, 'note');
+  assert.equal(answerFor({ ...q, options: [] }, draft).text, 'note');
+  const required = { ...draft, ids: ['extra'], expanded: true };
+  assert.equal(answerError(q, required), 'questionRequired');
+  assert.throws(() => answers([q], [answerFor(q, required)]));
+  draft.text.set('extra', 'more');
+  assert.equal(answers([q], [answerFor(q, required)])[0].text, 'more');
+  const plain = { ...draft, ids: ['plain'] };
+  assert.equal(answerFor(q, plain).text, undefined);
+  assert.equal(answerFor(q, { ...plain, expanded: true }).text, 'note');
+});
+test('library paging and permission responses preserve the selected task reference', () => {
+  const initial = panelStart({ tool: 'wait_task', task_ref: 'current' });
+  assert.deepEqual(initial, { task: 'current', tab: 'task' });
+  const one = showLibrary({ ...initial, tab: 'library' }, 'first');
+  const two = showLibrary(one, 'second');
+  assert.equal(two.task, 'current');
+  assert.equal(two.library, 'second');
+  assert.equal(initial.tab, 'task');
+  assert.equal(showLibrary({ ...one, tab: 'task' }, 'late').tab, 'task');
+  const denied = panelStart({
+    tool: 'list_works',
+    task_ref: 'blocked',
+    status: 'scope_required',
+    recent: [{ ref: 'current' }],
+  });
+  assert.deepEqual(denied, { task: 'current', tab: 'library', library: 'blocked' });
+  assert.equal(panelStart({ tool: 'list_works', task_ref: 'only' }).task, undefined);
+});
+test('work cards link to validated work pages, with no embedded content or source request', () => {
+  const link = site + '/creations/item/view';
+  assert.equal(page(link, site, 'item', 'view'), link);
+  for (const bad of [
+    link + '?x=1',
+    link + '#section',
+    link.replace('item', 'other'),
+    link.replace('example', 'other'),
+  ]) {
+    assert.equal(page(bad, site, 'item', 'view'), undefined);
+  }
+  const client = readFileSync('lib/client.js', 'utf8');
+  assert.doesNotMatch(client, /["']iframe["']|srcDoc|creation\/preview|get_my_draft_source/);
+  assert.doesNotMatch(readFileSync('lib/index.js', 'utf8'), /creation\/preview/);
+});
+
+test('only actionable questions and running waits move to the composer', () => {
+  const ask = { status: 'needs_input', questions: [{}], buttons: { answer: 'action' } };
+  assert.ok(atComposer(ask));
+  for (const override of [
+    { historyOnly: true },
+    { paused: true },
+    { code: 'QUESTION_CHANGED' },
+    { error_code: 'BUSY' },
+    { questions: [] },
+    { buttons: {} },
+    { status: 'completed' },
+  ])
+    assert.equal(atComposer({ ...ask, ...override }), false);
+  assert.equal(atComposer({ status: 'running', buttons: { cancelWait: 'action' } }), true);
+  assert.equal(atComposer({ status: 'running', buttons: { resume: 'action' } }), false);
+});
+
+test('questions direct the user to check referenced files even when mentioned only in an option', () => {
+  const base = { question: 'Select a color', options: [{ label: 'Green' }] };
+  assert.equal(needsWebContext([base]), false);
+  for (const value of ['DESIGN.md', '附件', 'slides.PPTX', 'workspace']) {
+    assert.ok(needsWebContext([{ ...base, question: value }]));
+    assert.ok(needsWebContext([base, { ...base, options: [{ label: 'Read', description: value }] }]));
+  }
+});

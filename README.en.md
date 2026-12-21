@@ -29,17 +29,30 @@ Click any cover to try the live interactive work on Dongleya. Once installed, as
   - Settings panel account card + inline chat authorization card.
 - **Cloud Draft Upload & Source Sync**
   - `dongleya_upload_work`: runs static audit and uploads self-contained `index.html` to Dongleya as an unpublished draft (or updates an existing draft via `target_creation_id`), returning the online multi-device preview URL.
-  - `dongleya_list_drafts` & `dongleya_get_draft_source`: lists unpublished cloud drafts and downloads draft HTML into your workspace for further editing.
+  - `dongleya_list_drafts` & `dongleya_get_draft_source`: list your unpublished uploads and retrieve eligible HTML draft source on request.
   - `dongleya_whoami` & `dongleya_logout`: inspects the connected account and revokes the issued token on sign-out.
 - **Built-In Update Check & Auto-Update**
   - Check npm for new releases and toggle background auto-updates directly from **Plugins → Installed → Dongleya**.
+
+## Cloud creation
+
+Local HTML creation remains the default. Upload existing HTML as a draft for online preview and publish manually on the website.
+
+1. Explicitly ask Dongleya to create or revise a work in the cloud. Choose optional permissions for creation, progress, stopping, works or credits when connecting. The browser grants determine what you can do.
+2. Review the original request and any custom site shown before confirming `dongleya_create_task`. **Generating, revising and submitting answers may use creation credits from your connected Dongleya account.** Signing in does not submit the request.
+3. Follow `dongleya_wait_task` in the task card and submit answers there. Waiting pauses after five long polls or 260 seconds. Choose **More** to open the task, open the creation panel, or cancel the local wait. Cancelling the wait leaves generation running. Choose **Stop cloud generation** to stop the current round.
+4. Open the creation panel to browse session tasks and search account works with `dongleya_list_works`. Use `dongleya_get_account` for available credits. Sign in with the same account to open works online.
+
+Select **Open work** to open the work in your browser. Edit and publish on the Dongleya website. Opening the sidebar does not download draft source.
+
+Signing in from plugin settings requests basic access only. To add permissions, select **Add permissions** and approve your existing permissions plus at least one new permission on the website. Once all permissions are granted, use the link to manage access and budgets. Handle active tasks before changing credentials. A new grant cannot control previous tasks. For a configured token, update the plugin configuration. Check [tokens and budgets](https://dongleya.qq.com/tokens) if a submission is unconfirmed. Browser credentials and a limited task index are saved in DSH credentials. The plugin retains request bodies briefly in memory for retries. DSH may keep conversation and tool history.
 
 ## Installation
 
 ### 4-Step Visual Guide (DSH Desktop / Web)
 1. Click **Plugins** in the left sidebar;
 2. Click **+ Add plugin** in the top-right;
-3. Enter `dsh-dongleya` (or `dsh-dongleya@0.1.2` to bypass pnpm's new-release age window) and click **Install**;
+3. Enter `dsh-dongleya` and click **Install**;
 4. Click **Enable now** once installed.
 
 <p align="center">

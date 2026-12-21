@@ -1,6 +1,12 @@
+import { scopes, type Scope } from '../scopes';
 import type { MessageKey } from './i18n';
 
 export interface LoginChallenge {
+  scopes?: Scope[];
+  connection?: string;
+  fixed?: boolean;
+  warning?: boolean;
+  attempt_id?: string;
   status?: string;
   base_url?: string;
   authorize_url?: string;
@@ -11,46 +17,68 @@ export interface LoginChallenge {
 }
 
 export class LoginRequestError extends Error {
-  constructor(readonly code?: string, message?: string) {
+  constructor(
+    readonly code?: string,
+    message?: string,
+  ) {
     super(message || code || 'login_failed');
   }
 }
 
 export async function requestLogin(
-  action: 'start' | 'check' | 'logout',
+  action: 'start' | 'extend' | 'check' | 'logout' | 'cancel',
   site?: string,
   signal?: AbortSignal,
+  extra: Record<string, unknown> = {},
 ): Promise<LoginChallenge> {
   const response = await fetch('/api/dongleya/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action, site }),
+    body: JSON.stringify({ ...extra, action, site }),
     signal,
   });
-  const result = await response.json().catch(() => null) as (LoginChallenge & { code?: string; error?: string }) | null;
+  const result = (await response.json().catch(() => null)) as
+    (LoginChallenge & { code?: string; error?: string }) | null;
   if (!response.ok || !result) {
     throw new LoginRequestError(result?.code, result?.error);
   }
   return result;
 }
 
+// 首次连接仅请求基础权限。补充授权时由网页展示选项，最终权限以回调校验为准。
+export async function startSettingsLogin(site?: string, profile?: LoginChallenge, allowDetach = false) {
+  if (!profile) return requestLogin('start', site);
+  if (profile.fixed || !profile.connection || scopes.every((s) => profile.scopes?.includes(s))) {
+    throw new LoginRequestError('connection_changed');
+  }
+  return requestLogin('extend', site, undefined, {
+    connection: profile.connection,
+    scopes,
+    ...(allowDetach ? { allowDetach: true } : {}),
+  });
+}
+
 /** 校验授权页 URL 与当前站点同源且协议安全，防止外部注入恶意跳转地址。 */
 export function safeAuthorizeUrl(payload: Pick<LoginChallenge, 'base_url' | 'authorize_url'>): string | undefined {
   if (
-    !payload.authorize_url
-    || !payload.base_url
-    || !URL.canParse(payload.authorize_url)
-    || !URL.canParse(payload.base_url)
+    !payload.authorize_url ||
+    !payload.base_url ||
+    !URL.canParse(payload.authorize_url) ||
+    !URL.canParse(payload.base_url)
   ) {
     return undefined;
   }
   const target = new URL(payload.authorize_url);
   const base = new URL(payload.base_url);
   if (
-    ['https:', 'http:'].includes(target.protocol)
-    && !target.username
-    && !target.password
-    && target.origin === base.origin
+    ['https:', 'http:'].includes(target.protocol) &&
+    !target.username &&
+    !target.password &&
+    (target.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) &&
+    !target.hash &&
+    target.pathname === '/oauth/dsh/authorize' &&
+    !['access_token', 'token', 'code', 'code_verifier'].some((key) => target.searchParams.has(key)) &&
+    target.origin === base.origin
   ) {
     return target.href;
   }
@@ -59,6 +87,12 @@ export function safeAuthorizeUrl(payload: Pick<LoginChallenge, 'base_url' | 'aut
 
 export function loginErrorKey(code?: string): MessageKey {
   switch (code) {
+    case 'connection_changed':
+    case 'identity_missing':
+    case 'identity_changed':
+    case 'scope_missing':
+    case 'active_tasks':
+      return code;
     case 'login_expired':
       return 'loginExpired';
     case 'login_denied':

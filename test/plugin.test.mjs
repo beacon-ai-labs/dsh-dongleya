@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { apply, Config } from '../lib/index.js';
 
@@ -72,7 +73,7 @@ function createMockCtx(workspaceRoot) {
   return { ctx, registeredTools, registeredSkills, registeredRoutes, registeredFetchHandlers };
 }
 
-test('lib/index.js registers all 8 tools, dly-html skill, and runs audit + login_required upload flow', async () => {
+test('lib/index.js registers all 13 tools, dly-html skill, and runs audit + login_required upload flow', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-dly-plugin-'));
   try {
     await writeFile(
@@ -91,24 +92,28 @@ test('lib/index.js registers all 8 tools, dly-html skill, and runs audit + login
     assert.ok(Config);
     apply(mock.ctx, pluginConfig);
 
-    assert.deepEqual(
-      [...mock.registeredTools.keys()].sort(),
-      [
-        'dongleya_audit_html',
-        'dongleya_get_draft_source',
-        'dongleya_list_drafts',
-        'dongleya_login',
-        'dongleya_login_wait',
-        'dongleya_logout',
-        'dongleya_upload_work',
-        'dongleya_whoami',
-      ],
-    );
+    assert.deepEqual([...mock.registeredTools.keys()].sort(), [
+      'dongleya_audit_html',
+      'dongleya_create_task',
+      'dongleya_get_account',
+      'dongleya_get_draft_source',
+      'dongleya_list_drafts',
+      'dongleya_list_works',
+      'dongleya_login',
+      'dongleya_login_wait',
+      'dongleya_logout',
+      'dongleya_stop_task',
+      'dongleya_upload_work',
+      'dongleya_wait_task',
+      'dongleya_whoami',
+    ]);
     assert.equal(mock.registeredSkills.length, 1);
     assert.equal(mock.registeredSkills[0].name, 'dly-html');
     assert.deepEqual(
       mock.registeredFetchHandlers.map((h) => h.path).sort(),
-      ['/api/dongleya/login', '/api/dongleya/site-options', '/api/dongleya/updates'],
+      ['account', 'creation/act', 'creation/view', 'login', 'site-options', 'updates', 'works'].map(
+        (path) => '/api/dongleya/' + path,
+      ),
     );
 
     // 未登录时 dongleya_audit_html 正常通过。
@@ -120,6 +125,63 @@ test('lib/index.js registers all 8 tools, dly-html skill, and runs audit + login
     const uploadBlocked = await mock.registeredTools.get('dongleya_upload_work').execute({}, { agent: undefined });
     assert.equal(uploadBlocked.status, 'login_required');
     assert.ok(uploadBlocked.authorize_url.startsWith('https://dongleya.qq.com/oauth/dsh/authorize?'));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('wait receipts use only the validated work URL even when the generated reply suggests another draft', async (t) => {
+  const { randomUUID } = await import('node:crypto');
+  const { site } = await import('./cloud-fixtures.mjs');
+  const mock = createMockCtx(process.cwd());
+  apply(mock.ctx, { site: { get: () => 'configured' }, baseUrl: site, token: randomUUID(), registerSkill: false });
+  const tool = mock.registeredTools.get('dongleya_wait_task');
+  const url = site + '/creations/work/view';
+  const wrong = 'https://other.invalid/draft/unrelated';
+  const work = { id: 'work', title: 'Example', type: 'html', published: false, url };
+  const args = { task_id: 'task', timeout_sec: 0 };
+  let works;
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    assert.equal(target, site + '/api/mcp/agent/creation-tasks');
+    const { id, method, params } = JSON.parse(init.body);
+    if (method === 'tools/list')
+      return Response.json({ id, jsonrpc: '2.0', result: { tools: [{ name: 'wait_task' }] } });
+    assert.equal(params.name, 'wait_task');
+    const reply = {
+      status: 'completed', task_id: 'task', round_id: 'round', web_url: site + '/chat/task',
+      text: '[Draft](' + wrong + ')', works,
+    };
+    return Response.json({ id, jsonrpc: '2.0', result: { content: [{ type: 'text', text: JSON.stringify(reply) }] } });
+  });
+  for (const batch of [[work], [{ ...work, url: wrong }], [{ ...work, url: site + '/creations/other/view' }], []]) {
+    works = batch;
+    const value = await tool.execute(args, { agent: { session: { id: 'session' } }, callId: randomUUID() });
+    assert.equal(value.status, 'completed');
+    const rendered = tool.output.render(args, value)[0].text;
+    assert.equal(rendered.includes(wrong), false);
+    assert.equal(rendered.includes('/creations/other/'), false);
+    assert.equal(rendered.includes(url), batch[0] === work);
+    assert.equal(value.works[0]?.url, batch[0] === work ? url : undefined);
+    assert.equal(value.text, undefined);
+  }
+});
+
+test('updater reports the built version if the installed manifest is missing or lacks a version', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const dir = await mkdtemp(path.join(process.cwd(), '.test-dongleya-'));
+  try {
+    const entry = path.join(dir, 'lib', 'index.mjs');
+    await mkdir(path.dirname(entry));
+    await copyFile(new URL('../lib/index.js', import.meta.url), entry);
+    const plugin = await import(pathToFileURL(entry).href);
+    for (const manifest of [undefined, {}, { version: '1.2.3' }]) {
+      if (manifest) await writeFile(path.join(dir, 'package.json'), JSON.stringify(manifest));
+      const mock = createMockCtx(dir);
+      plugin.apply(mock.ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
+      const handler = mock.registeredFetchHandlers.find((h) => h.path === '/api/dongleya/updates');
+      const status = await handler.fetch(new Request('http://127.0.0.1/api/dongleya/updates'));
+      assert.equal((await status.json()).installedVersion, manifest?.version ?? pkg.version);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -143,14 +205,16 @@ test('/api/dongleya/updates forwards update failure message instead of returning
     const mock = createMockCtx(dir);
     mock.ctx.pluginManager = {
       async listBundles() {
-        return [{
-          name: 'dsh-dongleya',
-          version: '0.1.1',
-          installed: true,
-          enabled: true,
-          availability: 'profile',
-          update: 'registry',
-        }];
+        return [
+          {
+            name: 'dsh-dongleya',
+            version: '0.1.1',
+            installed: true,
+            enabled: true,
+            availability: 'profile',
+            update: 'registry',
+          },
+        ];
       },
       async updateBundle() {
         throw new Error('pnpm minimumReleaseAge blocked 9.9.9');
@@ -167,11 +231,13 @@ test('/api/dongleya/updates forwards update failure message instead of returning
     const updatesHandler = mock.registeredFetchHandlers.find((h) => h.path === '/api/dongleya/updates');
     assert.ok(updatesHandler);
 
-    const res = await updatesHandler.fetch(new Request('http://127.0.0.1/api/dongleya/updates', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'update' }),
-    }));
+    const res = await updatesHandler.fetch(
+      new Request('http://127.0.0.1/api/dongleya/updates', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'update' }),
+      }),
+    );
 
     assert.equal(res.status, 200);
     const body = await res.json();
@@ -183,4 +249,359 @@ test('/api/dongleya/updates forwards update failure message instead of returning
     globalThis.fetch = originalFetch;
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('owner routes handle DSH bridge origins, reject cross-site and never expose arbitrary remote calls', async () => {
+  const mock = createMockCtx('.');
+  mock.ctx.effect = (fn, name) => {
+    if (name === 'dongleya: oauth callback') fn();
+  };
+  apply(mock.ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
+  const route = mock.registeredFetchHandlers.find((h) => h.path.endsWith('/login'));
+  const send = (origin, host, body, method = 'POST') =>
+    route.fetch(
+      new Request('http://dsh.internal/api/dongleya/login', {
+        method,
+        headers: { origin, host, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+    );
+  const host = '127.0.0.1:19999';
+  const origin = 'http://' + host;
+  assert.equal((await send(origin, host, { action: 'check' })).status, 200);
+  assert.equal((await send(origin, host, { action: 'tools/call' })).status, 400);
+  assert.equal((await send('https://other.invalid', host, { action: 'start' })).status, 400);
+  assert.equal((await send('null', host, { action: 'logout' })).status, 400);
+  const login = await mock.registeredTools.get('dongleya_login').execute({}, {});
+  assert.ok(login.authorize_url);
+  assert.equal(login.attempt_id, undefined);
+  assert.equal(login.expires_in, undefined);
+  const blocked = await mock.registeredTools.get('dongleya_create_task').execute(
+    { prompt: 'Private details' },
+    {
+      agent: { session: { id: 's' } },
+      callId: 'call',
+    },
+  );
+  assert.equal(blocked.status, 'login_required');
+  assert.ok(blocked.retry_ref);
+  assert.doesNotMatch(JSON.stringify(blocked), /Private details|nonce|authorize_url|access_token/);
+  assert.equal(mock.registeredRoutes.length, 1);
+});
+
+test('browser upgrade uses the actual missing permission, preserves old grant until verified and never replays a write', async (t) => {
+  const { randomUUID } = await import('node:crypto');
+  const { credentials, stored } = await import('./cloud-fixtures.mjs');
+  const old = stored(),
+    fresh = stored();
+  const { ctx, registeredTools, registeredRoutes, registeredFetchHandlers } = createMockCtx('.');
+  ctx.credentials = credentials({ authorization: old });
+  const cleanup = [];
+  ctx.effect = (fn, name) => {
+    if (name !== 'dongleya: updater') cleanup.push(fn());
+  };
+  t.after(() => cleanup.forEach((dispose) => dispose?.()));
+  const baseUrl = 'https://dongleya.qq.com';
+  const host = '127.0.0.1:19999';
+  apply(ctx, { site: { get: () => 'production' }, baseUrl, token: '', registerSkill: false });
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const token = init.headers['X-Agent-Token'];
+    if (url.endsWith('/token')) {
+      assert.deepEqual(Object.keys(JSON.parse(init.body)).sort(), [
+        'client_id',
+        'code',
+        'code_verifier',
+        'grant_type',
+        'redirect_uri',
+      ]);
+      return Response.json({
+        success: true,
+        data: {
+          access_token: fresh.accessToken,
+          token_id: fresh.tokenId,
+          expires_in: 600,
+          user: fresh.user,
+          scope: 'creation:write creation:read',
+        },
+      });
+    }
+    if (url.endsWith('/whoami')) {
+      assert.equal(token, fresh.accessToken);
+      return Response.json({
+        success: true,
+        data: { user: fresh.user, token: { id: fresh.tokenId }, scope: 'creation:write creation:read' },
+      });
+    }
+    if (url.endsWith('/revoke')) {
+      assert.equal(token, old.accessToken);
+      return Response.json({ success: true });
+    }
+    const { id, method, params } = JSON.parse(init.body);
+    if (method === 'tools/list')
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result: { tools: token === old.accessToken ? [] : [{ name: 'create_task' }, { name: 'wait_task' }] },
+      });
+    requests.push(params.name);
+    return Response.json(
+      {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32000,
+          data: {
+            code: 'AGENT_TOKEN_CREATION_NOT_ALLOWED',
+            required_scope: 'creation:write',
+          },
+        },
+      },
+      { status: 403 },
+    );
+  });
+  async function post(path, body) {
+    const handler = registeredFetchHandlers.find((h) => h.path === '/api/dongleya/' + path);
+    const resp = await handler.fetch(
+      new Request('http://dsh.internal' + handler.path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host, origin: 'http://' + host },
+        body: JSON.stringify(body),
+      }),
+    );
+    assert.equal(resp.status, 200);
+    return resp.json();
+  }
+  const session = 'session';
+  const execute = (args, callId) =>
+    registeredTools.get('dongleya_create_task').execute(args, { agent: { session: { id: session } }, callId });
+  const original = execute({ prompt: 'Example' }, 'initial');
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
+  await pause();
+  const card = await post('creation/view', { session, call: 'initial' });
+  assert.equal(card.status, 'pending_confirmation');
+  assert.equal(requests.length, 0);
+  await post('creation/act', {
+    session,
+    action: 'confirmCreate',
+    ref: card.task_ref,
+    revision: card.revision,
+    nonce: card.buttons.confirmCreate,
+  });
+  const blocked = await original;
+  assert.equal(blocked.status, 'scope_required');
+  const v = await post('creation/view', { session, call: 'initial' });
+  const challenge = await post('login', {
+    action: 'start',
+    session,
+    ref: v.task_ref,
+    revision: v.revision,
+    nonce: v.buttons.authorize,
+    scopes: ['creation:read'],
+  });
+  assert.equal(ctx.credentials.peek().authorization.accessToken, old.accessToken);
+  const url = new URL(challenge.authorize_url);
+  assert.equal(url.searchParams.get('scope'), 'creation:write creation:read');
+  const callback = new URL(url.searchParams.get('redirect_uri'));
+  callback.searchParams.set('code', randomUUID());
+  callback.searchParams.set('state', url.searchParams.get('state'));
+  callback.searchParams.set('iss', baseUrl);
+  let location;
+  await registeredRoutes[0].handler(
+    { headers: { host }, url: callback.pathname + callback.search, method: 'GET' },
+    {
+      writeHead(status, headers) {
+        assert.equal(status, 303);
+        location = headers.location;
+        return { end() {} };
+      },
+    },
+  );
+  assert.equal(new URL(location).searchParams.get('status'), 'success');
+  const checked = await post('login', { action: 'check', attempt_id: challenge.attempt_id });
+  assert.deepEqual(checked.scopes, ['creation:write', 'creation:read']);
+  assert.equal(ctx.credentials.peek().authorization.accessToken, fresh.accessToken);
+  const retry = execute({ retry_ref: blocked.retry_ref }, 'retry');
+  await pause();
+  const again = await post('creation/view', { session, call: 'retry' });
+  assert.equal(again.prompt, 'Example');
+  assert.equal(again.status, 'pending_confirmation');
+  await post('creation/act', {
+    session,
+    action: 'dismiss',
+    ref: again.task_ref,
+    revision: again.revision,
+    nonce: again.buttons.dismiss,
+  });
+  assert.equal((await retry).status, 'cancelled');
+  assert.deepEqual(requests, ['create_task']);
+});
+
+test('account extension is bound to the owner connection and hides the device name', async (t) => {
+  const { credentials, stored } = await import('./cloud-fixtures.mjs');
+  const old = stored();
+  old.optionalScopes = ['works:read'];
+  const { ctx, registeredFetchHandlers } = createMockCtx('.');
+  ctx.credentials = credentials({ authorization: old });
+  const cleanup = [];
+  ctx.effect = (fn, name) => {
+    if (name !== 'dongleya: updater') cleanup.push(fn());
+  };
+  t.after(() => cleanup.forEach((dispose) => dispose?.()));
+  apply(ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
+  const host = '127.0.0.1:19999';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({
+      success: true,
+      data: { user: old.user, token: { id: old.tokenId }, scope: 'works:read' },
+    });
+  });
+  function post(body, path = 'login', origin = 'http://' + host) {
+    const handler = registeredFetchHandlers.find((h) => h.path === '/api/dongleya/' + path);
+    return handler.fetch(new Request('http://dsh.internal' + handler.path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', host, origin },
+      body: JSON.stringify(body),
+    }));
+  }
+  const { connection, scopes } = await (await post({ action: 'check' })).json();
+  assert.ok(connection && connection !== old.accessToken);
+  assert.deepEqual(scopes, old.optionalScopes);
+  const body = { action: 'extend', connection, scopes: ['creation:read'] };
+  assert.equal((await post({ ...body, connection: 'stale' })).status, 409);
+  assert.equal((await post({ ...body, scopes })).status, 400);
+  const challenge = await (await post(body)).json();
+  assert.equal(new URL(challenge.authorize_url).searchParams.get('scope'), 'creation:read works:read');
+  assert.ok(ctx.credentials.peek().authorization.accessToken === old.accessToken);
+  assert.equal((await post({ action: 'cancel', attempt_id: challenge.attempt_id })).status, 200);
+  assert.equal(new URL(challenge.authorize_url).searchParams.get('device_label'), 'DeepSeek Harness');
+  const all = ['creation:write', 'creation:read', 'creation:stop', 'works:read', 'credits:read'];
+  const setTask = (status) => ctx.credentials.modifyRecord('', (record) => {
+    record.payload.activity = [{ ref: 'test', session: 'owner', updated: Date.now(), status }];
+    return record;
+  });
+  await setTask('running');
+  for (const allowDetach of [undefined, false, 'true']) {
+    const blocked = await post({ ...body, scopes: all, allowDetach });
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, 'active_tasks');
+  }
+  const confirmed = { ...body, scopes: all, allowDetach: true };
+  const next = await (await post(confirmed)).json();
+  assert.equal(new URL(next.authorize_url).searchParams.get('scope'), all.join(' '));
+  assert.notEqual(next.attempt_id, challenge.attempt_id);
+  await post({ action: 'cancel', attempt_id: next.attempt_id });
+  await setTask('submitting');
+  assert.equal((await (await post(confirmed)).json()).code, 'active_tasks');
+  assert.equal(ctx.credentials.peek().authorization.connectionId, connection);
+  assert.deepEqual(calls, ['/api/oauth/dsh/whoami']);
+});
+
+test('local HTML passes audit and uploads as a private draft without starting cloud generation', async (t) => {
+  const { credentials, stored, site } = await import('./cloud-fixtures.mjs');
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-html-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Light</title></head><body><main>Shadow</main></body></html>';
+  await writeFile(path.join(dir, 'index.html'), html);
+  const { ctx, registeredTools } = createMockCtx(dir);
+  const auth = stored();
+  ctx.credentials = credentials({ authorization: auth });
+  apply(ctx, { site: { get: () => 'configured' }, baseUrl: site, token: '', registerSkill: false });
+  const base = site + '/api/agent/content-assets/';
+  const previewUrl = site + '/creations/sample/preview';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push(url);
+    assert.equal(init.method, 'POST');
+    if (url === base + 'uploads/asset') {
+      assert.equal(await init.body.get('file').text(), html);
+      return Response.json({ success: true });
+    }
+    const body = JSON.parse(init.body);
+    if (url === base + 'uploads') {
+      assert.equal(body.contentType, 'text/html');
+      const data = { uploadId: 'asset', uploadToken: stored().accessToken, uploadUrl: base + 'uploads/asset', maxBytes: 500 };
+      return Response.json({ success: true, data });
+    }
+    assert.equal(url, base + 'imports');
+    assert.equal(body.uploadId, 'asset');
+    assert.equal(body.targetCreationId, undefined);
+    assert.equal(body.publish, undefined);
+    return Response.json({ success: true, data: { id: 'sample', title: 'Light', outcome: 'created', version: 1, previewUrl } });
+  });
+  const audit = await registeredTools.get('dongleya_audit_html').execute({}, {});
+  assert.equal(audit.ok, true);
+  assert.equal(calls.length, 0);
+  const upload = await registeredTools.get('dongleya_upload_work').execute({}, {});
+  assert.equal(upload.status, 'uploaded');
+  assert.equal(upload.preview_url, previewUrl);
+  assert.equal(upload.outcome, 'created');
+  assert.deepEqual(calls, [base + 'uploads', base + 'uploads/asset', base + 'imports']);
+});
+
+test('a question points to the live card without predicting the final state', () => {
+  const { ctx, registeredTools } = createMockCtx('.');
+  let routing;
+  ctx.systemPrompt.section = ({ text }) => { routing = text; };
+  ctx.effect = (fn, name) => { if (name === 'dongleya: plugin routing') fn(); };
+  apply(ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
+  assert.match(routing, /needs_input.*latest status/);
+  for (const name of ['dongleya_create_task', 'dongleya_wait_task']) {
+    const tool = registeredTools.get(name);
+    for (const status of ['needs_input', 'completed', 'failed', 'paused']) {
+      const result = { status, next_action: 'end_turn' };
+      const [hint, body] = tool.output.render({}, result)[0].text.split('\n[dongleya-card]');
+      assert.deepEqual(JSON.parse(body), result);
+      assert.equal(hint.includes('最新进度'), status === 'needs_input');
+      if (status === 'needs_input') assert.doesNotMatch(hint, /暂停|尚未|上方|下方/);
+    }
+  }
+});
+
+test('draft download remains explicit and the rendered card excludes source content', async(t)=>{
+  const {credentials,stored}=await import('./cloud-fixtures.mjs');
+  const {ctx,registeredTools}=createMockCtx('.');
+  ctx.credentials=credentials({authorization:stored()});
+  apply(ctx,{site:{get:()=> 'production'},token:'',registerSkill:false});
+  const requests=[];
+  const source='<p>Sample private draft</p>';
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const {params,id}=JSON.parse(options.body);
+    requests.push(params);
+    const item={creationId:'draft',title:'Demo',version:2,source:{kind:'html',content:source}};
+    return Response.json({id,jsonrpc:'2.0',result:{content:[{type:'text',text:JSON.stringify(item)}]}});
+  });
+  const tool=registeredTools.get('dongleya_get_draft_source');
+  assert.equal(requests.length,0);
+  const result=await tool.execute({creation_id:'draft'},{});
+  assert.deepEqual(requests,[{name:'get_my_draft_source',arguments:{creationId:'draft'}}]);
+  assert.equal(result.html,source);
+  const rendered=tool.output.render({},result)[0].text;
+  assert.ok(rendered.includes('Demo'));
+  assert.ok(!rendered.includes(source));
+});
+
+test('settings sign-in is basic, and adjustment offers all five scopes only on the website', async (t) => {
+  const { modules, site } = await import('./cloud-fixtures.mjs');
+  const { startSettingsLogin } = await modules('client/login');
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/dongleya/login');
+    requests.push(JSON.parse(options.body));
+    return Response.json({status: 'login_pending'});
+  });
+  await startSettingsLogin(site);
+  assert.deepEqual(requests.shift(), { site, action: 'start' });
+  const profile = { connection: 'current', scopes: ['works:read'] };
+  const scopes = ['creation:write', 'creation:read', 'creation:stop', 'works:read', 'credits:read'];
+  await startSettingsLogin(site, profile);
+  assert.deepEqual(requests.shift(), { site, action: 'extend', connection: 'current', scopes });
+  await startSettingsLogin(site, profile, true);
+  assert.deepEqual(requests.shift(), { site, action: 'extend', connection: 'current', scopes, allowDetach: true });
+  for (const invalid of [{}, { ...profile, fixed: true }, { ...profile, scopes }]) {
+    await assert.rejects(startSettingsLogin(site, invalid));
+  }
+  assert.equal(requests.length, 0);
 });

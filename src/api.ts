@@ -1,9 +1,6 @@
-import {
-  DongleyaAuthorization,
-  type DongleyaUserSummary,
-  FixedTokenRejected,
-  LoginRequired,
-} from './auth';
+import { randomUUID } from 'node:crypto';
+import { parseScopes, type Scope } from './scopes';
+import { DongleyaAuthorization, type DongleyaUserSummary, FixedTokenRejected, LoginRequired } from './auth';
 
 export const DONGLEYA_PLUGIN_SKILL_NAME = 'dsh-dongleya';
 export const DONGLEYA_PLUGIN_SKILL_VERSION = '2.8.6';
@@ -26,7 +23,15 @@ export interface UploadWorkResult {
   previewUrl: string;
 }
 
+export interface Connection {
+  token: string;
+  fixed: boolean;
+  id: string;
+  scopes: Scope[];
+}
+
 export interface WhoamiResult {
+  scope?: string;
   user: DongleyaUserSummary;
   token: {
     id: string;
@@ -69,13 +74,20 @@ export class DongleyaApi {
     return Boolean(this.fixedToken()?.trim());
   }
 
-  private async resolveToken(): Promise<{ token: string; fixed: boolean }> {
-    const fixed = this.fixedToken()?.trim();
-    if (fixed) return { token: fixed, fixed: true };
-    return { token: await this.auth.token(), fixed: false };
+  private fixed?: Connection;
+
+  async snapshot(): Promise<Connection> {
+    const token = this.fixedToken()?.trim();
+    if (token) {
+      if (this.fixed?.token !== token) this.fixed = { token, fixed: true, id: randomUUID(), scopes: [] };
+      return this.fixed;
+    }
+    this.fixed = undefined;
+    const auth = await this.auth.connection();
+    return { token: auth.accessToken, fixed: false, id: auth.connectionId, scopes: auth.optionalScopes ?? [] };
   }
 
-  private async handleUnauthorized(token: string, fixed: boolean): Promise<never> {
+  async handleUnauthorized(token: string, fixed: boolean): Promise<never> {
     if (fixed) throw new FixedTokenRejected();
     await this.auth.invalidate(token);
     throw new LoginRequired();
@@ -88,9 +100,10 @@ export class DongleyaApi {
       body?: unknown;
       signal?: AbortSignal;
       timeoutMs?: number;
+      connection?: Connection;
     } = {},
   ): Promise<T> {
-    const { token, fixed } = await this.resolveToken();
+    const { token, fixed } = options.connection ?? (await this.snapshot());
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 
@@ -102,10 +115,11 @@ export class DongleyaApi {
       },
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       cache: 'no-store',
+      redirect: 'error',
       signal,
     });
 
-    const payload = await response.json().catch(() => null) as {
+    const payload = (await response.json().catch(() => null)) as {
       success?: boolean;
       data?: T;
       message?: string;
@@ -118,9 +132,7 @@ export class DongleyaApi {
     }
 
     if (!response.ok || payload?.success === false) {
-      const msg = payload?.message
-        || (typeof payload?.error === 'string' ? payload.error : payload?.error?.message)
-        || `懂了鸭接口请求失败（HTTP ${response.status}）`;
+      const msg = `懂了鸭接口请求失败（HTTP ${response.status}）`;
       const code = payload?.code ?? (typeof payload?.error === 'object' ? payload?.error?.code : undefined);
       throw new DongleyaApiError(msg, response.status, code);
     }
@@ -131,12 +143,8 @@ export class DongleyaApi {
     return payload.data as T;
   }
 
-  private async callMcpTool<T>(
-    name: string,
-    args: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    const { token, fixed } = await this.resolveToken();
+  private async callMcpTool<T>(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const { token, fixed } = await this.snapshot();
     const timeout = AbortSignal.timeout(30_000);
     const mergedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
@@ -153,6 +161,7 @@ export class DongleyaApi {
         params: { name, arguments: args },
       }),
       cache: 'no-store',
+      redirect: 'error',
       signal: mergedSignal,
     });
 
@@ -160,7 +169,7 @@ export class DongleyaApi {
       return this.handleUnauthorized(token, fixed);
     }
 
-    const rpc = await response.json().catch(() => null) as {
+    const rpc = (await response.json().catch(() => null)) as {
       result?: { content?: { type?: string; text?: string }[] };
       error?: { message?: string; data?: { code?: string | number } };
     } | null;
@@ -170,7 +179,7 @@ export class DongleyaApi {
       if (response.status === 403 || code === 40100 || code === 40101) {
         if (fixed) throw new FixedTokenRejected();
       }
-      throw new DongleyaApiError(rpc?.error?.message || `MCP 调用失败（HTTP ${response.status}）`, response.status, code);
+      throw new DongleyaApiError(`MCP 调用失败（HTTP ${response.status}）`, response.status, code);
     }
 
     const text = rpc?.result?.content?.find((item) => item.type === 'text')?.text;
@@ -182,7 +191,16 @@ export class DongleyaApi {
 
   /** 查询当前已连接账号资料。 */
   async whoami(signal?: AbortSignal): Promise<WhoamiResult> {
-    return this.requestJson<WhoamiResult>('/api/oauth/dsh/whoami', { signal, timeoutMs: 10_000 });
+    const connection = await this.snapshot();
+    const info = await this.requestJson<WhoamiResult>('/api/oauth/dsh/whoami', {
+      signal,
+      connection,
+      timeoutMs: 10_000,
+    });
+    if (!info?.user) throw new DongleyaApiError('账号信息无效。', 502);
+    if (!connection.fixed) await this.auth.sync(connection.token, info.user, info.scope);
+    else this.fixed = { ...connection, scopes: parseScopes(info.scope) };
+    return info;
   }
 
   /** 获取当前账号的单文件 HTML 上传体积上限（字节）。 */
@@ -198,6 +216,7 @@ export class DongleyaApi {
     targetCreationId?: string;
     signal?: AbortSignal;
   }): Promise<UploadWorkResult> {
+    const connection = await this.snapshot();
     const prepared = await this.requestJson<{
       uploadId: string;
       uploadToken: string;
@@ -209,17 +228,20 @@ export class DongleyaApi {
         fileName: input.fileName,
         contentType: 'text/html',
       },
+      connection,
       signal: input.signal,
     });
 
     const bytes = Buffer.byteLength(input.html, 'utf8');
     if (bytes > prepared.maxBytes) {
-      throw new DongleyaApiError(
-        `作品体积（${bytes} 字节）超过当前账号上限（${prepared.maxBytes} 字节）。`,
-        400,
-      );
+      throw new DongleyaApiError(`作品体积（${bytes} 字节）超过当前账号上限（${prepared.maxBytes} 字节）。`, 400);
     }
 
+    if (
+      prepared.uploadUrl !==
+      this.baseUrl + '/api/agent/content-assets/uploads/' + encodeURIComponent(prepared.uploadId)
+    )
+      throw new DongleyaApiError('上传地址异常。', 400);
     const form = new FormData();
     form.append('file', new Blob([input.html], { type: 'text/html' }), input.fileName);
 
@@ -230,14 +252,15 @@ export class DongleyaApi {
       headers: { Authorization: `Bearer ${prepared.uploadToken}` },
       body: form,
       cache: 'no-store',
+      redirect: 'error',
       signal: uploadSignal,
     });
-    const uploadJson = await uploadResponse.json().catch(() => null) as { success?: boolean; message?: string } | null;
+    const uploadJson = (await uploadResponse.json().catch(() => null)) as {
+      success?: boolean;
+      message?: string;
+    } | null;
     if (!uploadResponse.ok || uploadJson?.success === false) {
-      throw new DongleyaApiError(
-        uploadJson?.message || `上传文件失败（HTTP ${uploadResponse.status}）`,
-        uploadResponse.status,
-      );
+      throw new DongleyaApiError(`上传文件失败（HTTP ${uploadResponse.status}）`, uploadResponse.status);
     }
 
     return this.requestJson<UploadWorkResult>('/api/agent/content-assets/imports', {
@@ -250,6 +273,7 @@ export class DongleyaApi {
         skillName: DONGLEYA_PLUGIN_SKILL_NAME,
         skillVersion: DONGLEYA_PLUGIN_SKILL_VERSION,
       },
+      connection,
       signal: input.signal,
       timeoutMs: 60_000,
     });
@@ -279,6 +303,7 @@ export class DongleyaApi {
         method: 'POST',
         headers: { 'X-Agent-Token': previousToken },
         cache: 'no-store',
+        redirect: 'error',
         signal: AbortSignal.timeout(4000),
       });
       await response.body?.cancel().catch(() => {});

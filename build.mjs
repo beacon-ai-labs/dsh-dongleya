@@ -1,12 +1,14 @@
 import { context } from 'esbuild';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const watch = process.argv.includes('--watch');
 const clientId = 'dsh-dongleya';
 
 await mkdir('lib', { recursive: true });
 
+const { version } = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
 const hostOptions = {
+  define: { __DONGLEYA_VERSION__: JSON.stringify(version) },
   entryPoints: ['src/index.ts'],
   outfile: 'lib/index.js',
   bundle: true,
@@ -18,7 +20,9 @@ const hostOptions = {
   logLevel: 'info',
 };
 
+const icon = await readFile(new URL('./assets/icon-180.png', import.meta.url));
 const clientOptions = {
+  define: { __DONGLEYA_ICON__: JSON.stringify('data:image/png;base64,' + icon.toString('base64')) },
   entryPoints: ['src/client/index.tsx'],
   outfile: 'lib/client.js',
   bundle: true,
