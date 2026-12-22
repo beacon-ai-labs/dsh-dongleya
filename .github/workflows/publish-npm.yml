@@ -63,6 +63,9 @@ jobs:
           const out = process.env.GITHUB_OUTPUT;
           (async () => {
             const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(pkg.version)}`);
+            if (res.status !== 200 && res.status !== 404) {
+              throw new Error(`Cannot check npm package version (HTTP ${res.status})`);
+            }
             const exists = res.status === 200;
             fs.appendFileSync(out, `version=${pkg.version}\nexists=${exists}\n`);
             console.log(`package=${pkg.name}@${pkg.version} alreadyPublished=${exists}`);
@@ -78,6 +81,7 @@ jobs:
         run: npm publish --registry=https://registry.npmjs.org/ --access public --provenance --tag latest
 
       - name: Verify published version on npm
+        if: github.event_name == 'release' || inputs.publish
         env:
           TARGET_VERSION: ${{ steps.meta.outputs.version }}
         run: |
