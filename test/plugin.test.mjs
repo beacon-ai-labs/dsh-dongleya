@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { apply, Config } from '../lib/index.js';
 
+const optionalPermissions = 'creation:write creation:read creation:stop works:read credits:read';
+
 function createMockCtx(workspaceRoot) {
   const registeredTools = new Map();
   const registeredSkills = [];
@@ -125,6 +127,7 @@ test('lib/index.js registers all 13 tools, dly-html skill, and runs audit + logi
     const uploadBlocked = await mock.registeredTools.get('dongleya_upload_work').execute({}, { agent: undefined });
     assert.equal(uploadBlocked.status, 'login_required');
     assert.ok(uploadBlocked.authorize_url.startsWith('https://dongleya.qq.com/oauth/dsh/authorize?'));
+    assert.equal(new URL(uploadBlocked.authorize_url).searchParams.get('scope'), optionalPermissions);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -274,6 +277,11 @@ test('owner routes handle DSH bridge origins, reject cross-site and never expose
   assert.equal((await send('null', host, { action: 'logout' })).status, 400);
   const login = await mock.registeredTools.get('dongleya_login').execute({}, {});
   assert.ok(login.authorize_url);
+  assert.equal(new URL(login.authorize_url).searchParams.get('scope'), optionalPermissions);
+  const refreshed = await (await send(origin, host, { action: 'start' })).json();
+  assert.equal(new URL(refreshed.authorize_url).searchParams.get('scope'), optionalPermissions);
+  const basic = await (await send(origin, host, { action: 'start', scopes: [] })).json();
+  assert.equal(new URL(basic.authorize_url).searchParams.has('scope'), false);
   assert.equal(login.attempt_id, undefined);
   assert.equal(login.expires_in, undefined);
   const blocked = await mock.registeredTools.get('dongleya_create_task').execute(
@@ -541,13 +549,15 @@ test('local HTML passes audit and uploads as a private draft without starting cl
   assert.deepEqual(calls, [base + 'uploads', base + 'uploads/asset', base + 'imports']);
 });
 
-test('a question points to the live card without predicting the final state', () => {
+test('route the creative brief to the cloud and point questions to the live card', () => {
   const { ctx, registeredTools } = createMockCtx('.');
   let routing;
   ctx.systemPrompt.section = ({ text }) => { routing = text; };
   ctx.effect = (fn, name) => { if (name === 'dongleya: plugin routing') fn(); };
   apply(ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
   assert.match(routing, /needs_input.*latest status/);
+  assert.match(routing, /creative brief/);
+  assert.match(registeredTools.get('dongleya_create_task').parameters.properties.prompt.description, /用懂了鸭/);
   for (const name of ['dongleya_create_task', 'dongleya_wait_task']) {
     const tool = registeredTools.get(name);
     for (const status of ['needs_input', 'completed', 'failed', 'paused']) {
@@ -583,7 +593,7 @@ test('draft download remains explicit and the rendered card excludes source cont
   assert.ok(!rendered.includes(source));
 });
 
-test('settings sign-in is basic, and adjustment offers all five scopes only on the website', async (t) => {
+test('settings offer all five optional scopes at first sign-in and when adding permissions', async (t) => {
   const { modules, site } = await import('./cloud-fixtures.mjs');
   const { startSettingsLogin } = await modules('client/login');
   const requests = [];
@@ -592,10 +602,10 @@ test('settings sign-in is basic, and adjustment offers all five scopes only on t
     requests.push(JSON.parse(options.body));
     return Response.json({status: 'login_pending'});
   });
-  await startSettingsLogin(site);
-  assert.deepEqual(requests.shift(), { site, action: 'start' });
-  const profile = { connection: 'current', scopes: ['works:read'] };
   const scopes = ['creation:write', 'creation:read', 'creation:stop', 'works:read', 'credits:read'];
+  await startSettingsLogin(site);
+  assert.deepEqual(requests.shift(), { site, action: 'start', scopes });
+  const profile = { connection: 'current', scopes: ['works:read'] };
   await startSettingsLogin(site, profile);
   assert.deepEqual(requests.shift(), { site, action: 'extend', connection: 'current', scopes });
   await startSettingsLogin(site, profile, true);

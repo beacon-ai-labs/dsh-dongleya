@@ -8,9 +8,12 @@ const ref = { type: 'string', description: '使用工具结果中的原任务引
 const definitions = {
   create_task: {
     description:
-      '仅在用户明确选择懂了鸭云端生成或续改时使用，可能从当前连接的懂了鸭账号扣除创作积分。原样传 prompt，明确形式才传 content_mode。恢复受阻请求只传 retry_ref。不得代确认或代答。',
+      '仅在用户明确选择懂了鸭云端生成或续改时使用，可能从当前连接的懂了鸭账号扣除创作积分。明确形式才传 content_mode。恢复受阻请求只传 retry_ref。不得代确认或代答。',
     parameters: {
-      prompt: { type: 'string' },
+      prompt: {
+        type: 'string',
+        description: '只传创作需求。省去单纯指定工具的“帮我用懂了鸭”“请用懂了鸭云端”等话语，保留原文中的要求、限制、引文和作品里的品牌名称。含义不明时保留原文。',
+      },
       content_mode: { type: 'string', enum: contentModes },
       task_id: { type: 'string' },
       retry_ref: ref,

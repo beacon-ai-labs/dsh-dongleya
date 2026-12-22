@@ -99,6 +99,21 @@ for (const scenario of [
     }
   });
 }
+const { scopes } = await modules('scopes');
+for (const approved of [[], ['creation:read'], scopes]) {
+  test('first sign-in stores only the optional permissions granted on the website (' + approved.length + ')', async (t) => {
+    const auth = new DongleyaAuthorization(credentials(), site);
+    t.after(() => auth.dispose());
+    const login = await auth.startBrowserLogin(redirect, undefined, undefined, { scopes });
+    assert.equal(new URL(login.authorize_url).searchParams.get('scope'), scopes.join(' '));
+    assert.equal(await auth.readStored(), undefined);
+    const scope = ['content_asset:read', 'content_asset:write', ...approved].join(' ');
+    remote(t, stored(), stored(), scope);
+    assert.equal(await auth.completeBrowserCallback(callback(login)), 'success');
+    assert.deepEqual((await auth.connection()).optionalScopes, approved);
+  });
+}
+
 test('scope changes invalidate the previous challenge, missing scope clears optional grants', async (t) => {
   const store = credentials();
   const auth = new DongleyaAuthorization(store, site);

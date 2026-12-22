@@ -15,6 +15,23 @@ function str(value: unknown, max: number) {
   check(typeof value === 'string' && value.trim() && value.length <= max);
   return value;
 }
+
+// 有些宿主会把整句传进来。只识别句首明确的工具指令，保留标题、引文和创作约束。
+function creativeBrief(prompt: string) {
+  const zh = /^\s*(?:请\s*)?(?:帮我\s*)?用\s*懂了鸭(?:\s*云端)?\s*[，,：:]?\s*(?:帮我\s*)?/u.exec(prompt);
+  if (zh) {
+    const body = prompt.slice(zh[0].length);
+    // “用懂了鸭生成的图片”指素材，“用懂了鸭做主角”指定作品内容。
+    if (/^(?:生成|制作|创作|设计|绘制|修改|续改|做)(?:好|出|过|完成)?的/u.test(body)) return prompt;
+    if (/^做(?:一)?(?:个|次)(?:例子|示例|主角|角色|标题|案例)/u.test(body)) return prompt;
+    if (/^(?:生成|制作|创作|设计|绘制|修改|续改|把|将|做(?:一|个|份|张|套|段|本|款|下))\s*\S/u.test(body)) return body;
+    if (zh[0].includes('云端') && /^(?:为|给|面向|围绕)\S/u.test(body)) return body;
+    return prompt;
+  }
+  const en = /^\s*(?:please\s+)?use\s+dongleya(?:\s+cloud)?\s+to\s+(?=(?:create|make|generate|design|revise|edit)\s+\S)/i;
+  return prompt.replace(en, '');
+}
+
 function optional(value: unknown, max = 2000) {
   if (value == null || value === '') return;
   return str(value, max);
@@ -43,7 +60,7 @@ export function parameters(name: CloudTool, data: Fields): Fields {
     const mode = data.content_mode;
     check(mode === undefined || (typeof mode === 'string' && contentModes.includes(mode)));
     return {
-      prompt: str(data.prompt, 20000),
+      prompt: creativeBrief(str(data.prompt, 20000)),
       task_id: data.task_id === undefined ? undefined : task(),
       content_mode: mode,
     };

@@ -17,7 +17,7 @@ import {
 import { Activity, Glyph, Heading, Works } from './presentation';
 import { activeWaits, answerSlot, displaySlots, receiptFor, scheduleView, withReceipt, type Timeline, type Receipt } from './history';
 import { answers, page, type View, type Action, type Question } from '../cloud';
-import { scopes, toolScopes, type Scope } from '../scopes';
+import { scopes, toolScopes } from '../scopes';
 import { dictionaries, localeNamespace, type Translate, type MessageKey } from './i18n';
 import { requestLogin, safeAuthorizeUrl, loginErrorKey, LoginRequestError } from './login';
 
@@ -58,87 +58,6 @@ function Link({
       {children}
     </a>
   ) : null;
-}
-const scopeCards = {
-  'creation:write': ['edit', 'scopeWrite', 'scopeCost'],
-  'creation:read': ['activity', 'scopeTrack', 'scopeProgress'],
-  'creation:stop': ['halt', 'scopeStop', 'scopeRound'],
-  'works:read': ['folder', 'works:read', 'scopeLibrary'],
-  'credits:read': ['coins', 'credits:read', 'scopeBalance'],
-} as const satisfies Record<Scope, readonly [Parameters<typeof Glyph>[0]['name'], MessageKey, MessageKey]>;
-
-export function ScopeChoice({
-  t,
-  selected,
-  change,
-  options = scopes,
-  required,
-  granted = [],
-  disabled = false,
-}: {
-  t: Translate;
-  selected: Scope[];
-  change: (s: Scope[]) => void;
-  options?: Scope[];
-  required?: Scope;
-  granted?: Scope[];
-  disabled?: boolean;
-}) {
-  return (
-    <div className="dly-grant">
-      <strong>{t(required ? 'scopeHeading' : 'scopeChoice')}</strong>
-      <small>{t(granted.length || required ? 'chooseAccess' : 'basicIncluded')}</small>
-      {['creation', 'account'].map((group) => {
-        const items = options.filter((s) => s.startsWith('creation:') === (group === 'creation'));
-        if (!items.length) return null;
-        const groupName = t(group === 'creation' ? 'scopeCreation' : 'scopeAccount');
-        return (
-          <div key={group} className="dly-scope-row" role="group" aria-label={groupName}>
-            {options.length === scopes.length && <span>{groupName}</span>}
-            <div className="dly-scope-grid">
-              {items.map((s) => {
-                const [icon, title, detail] = scopeCards[s];
-                const existing = granted.includes(s);
-                const checked = selected.includes(s);
-                return (
-                  <label key={s} className="dly-scope" data-granted={existing}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={disabled || s === required || existing}
-                      onChange={(e) =>
-                        change(e.target.checked ? [...selected, s] : selected.filter((v) => v !== s))
-                      }
-                    />
-                    <Glyph name={icon} />
-                    <span>
-                      {t(title)}
-                      <small>
-                        {t(detail)}
-                        {existing
-                          ? ' · ' + t('keepAccess')
-                          : required === s
-                            ? ' · ' + t('scopeRequired')
-                            : ''}
-                      </small>
-                    </span>
-                    {checked && (
-                      <i>
-                        <Glyph name="check" />
-                      </i>
-                    )}
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
-      {selected.includes('creation:write') && !selected.includes('creation:read') && (
-        <small>{t('noTrack')}</small>
-      )}
-    </div>
-  );
 }
 function QuestionForm({
   qs,
@@ -314,13 +233,15 @@ function Connect({
   t: Translate;
   refresh: () => void;
 }) {
-  const options = v.required === 'creation:write' ? scopes.slice(0, 3) : v.required ? [v.required] : [];
-  const [selected, set] = useState<Scope[]>(options);
   const [detach, allow] = useState(false);
   const [notice, show] = useState<MessageKey>();
   const [attempt, track] = useState<string>();
   const [authorize, setAuthorize] = useState<string>();
   const [busy, lock] = useState(false);
+  function connected(granted?: string[]) {
+    show(v.required && !granted?.includes(v.required) ? 'accessMissing' : 'linkedCloud');
+    track(undefined);
+  }
   async function login() {
     lock(true);
     let tab: Window | null = null;
@@ -334,12 +255,12 @@ function Connect({
           ref: v.task_ref,
           nonce: v.buttons?.authorize,
           revision: v.revision,
-          scopes: selected,
+          scopes,
           allowDetach: detach,
         });
         if (start.status === 'signed_in') {
           tab?.close();
-          show('linkedCloud');
+          connected(start.scopes);
           return;
         }
         const href = safeAuthorizeUrl(start);
@@ -353,10 +274,7 @@ function Connect({
         show('loginPendingNotice');
       }
       const status = await requestLogin('check', v.base_url, undefined, { attempt_id });
-      if (status.status === 'signed_in') {
-        show('linkedCloud');
-        track(undefined);
-      }
+      if (status.status === 'signed_in') connected(status.scopes);
     } catch (e) {
       tab?.close();
       show(e instanceof LoginRequestError ? loginErrorKey(e.code) : 'loginFailed');
@@ -367,17 +285,11 @@ function Connect({
     }
   }
   if (v.fixed) return <p>{t('fixedCloud')}</p>;
-  if (notice === 'linkedCloud') return <p>{t(notice)}</p>;
+  if (notice === 'linkedCloud' || notice === 'accessMissing') return <p role="status">{t(notice)}</p>;
   return (
     <div className="dly-connect">
-      <ScopeChoice
-        t={t}
-        options={options}
-        selected={selected}
-        change={set}
-        required={v.required}
-        disabled={busy || !!attempt}
-      />
+      {v.required && <strong>{t('scopeRequired', { permission: t(v.required) })}</strong>}
+      <small>{t(v.required === 'creation:write' ? 'chooseCreationAccess' : 'chooseAccess')}</small>
       {v.status === 'scope_required' && <p>{t('rotateCloud')}</p>}
       {notice === 'active_tasks' && (
         <label>
@@ -387,7 +299,7 @@ function Connect({
       )}
       <div className="dly-row">
         <button className="dongleya-primary" disabled={busy} onClick={login}>
-          {t(attempt ? 'loginCheckStatus' : 'accountConnect')}
+          {t(attempt ? 'loginCheckStatus' : v.status === 'scope_required' ? 'addAccess' : 'accountConnect')}
         </button>
         {attempt && (
           <button
@@ -954,7 +866,7 @@ function Card({
           </div>
         )}
         {v.paused && ['running', 'paused', 'submitted'].includes(v.status) && <p>{t('pausedCloud')}</p>}
-        {(v.code || v.error_code) && (
+        {(v.code || v.error_code) && !(owned && v.status === 'scope_required' && v.required && v.buttons?.authorize) && (
           <div role="alert">
             {v.status === 'scope_required' && v.required ? t(v.required) : label(t, v.code || v.error_code!)}{' '}
             {retryMessage(t, v.retry_after_sec)}

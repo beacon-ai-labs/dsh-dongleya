@@ -164,6 +164,35 @@ test('blocking confirmation, rejection of replay, cross-session, arbitrary param
   assert.equal(calls.length, 1);
 });
 
+test('the confirmation, submission and explicit retry share the same creative brief', async (t) => {
+  const { execute, view, act, calls } = setup(t, () => ({ wrong: true }));
+  const brief = '做一个分数课件，标题写「用懂了鸭」。\n保留两道题，不要配音。';
+  await execute('create_task', { prompt: '帮我用懂了鸭' + brief });
+  const v = await view();
+  assert.equal(v.prompt, brief);
+  assert.equal(calls.length, 0);
+  await act(v, 'confirmCreate');
+  assert.equal(calls[0].arguments.prompt, brief);
+  await act(await view(), 'retrySame');
+  assert.deepEqual(calls[1].arguments, calls[0].arguments);
+});
+
+test('only clear tool directions at the start are omitted, including for revisions', () => {
+  const brief = (prompt) => parameters('create_task', { prompt, task_id: 't1' }).prompt;
+  assert.equal(brief('请用懂了鸭云端，生成一个动画'), '生成一个动画');
+  assert.equal(brief('用懂了鸭云端把背景改为夜晚'), '把背景改为夜晚');
+  assert.equal(brief('请用懂了鸭云端：\n制作一张卡片'), '制作一张卡片');
+  assert.equal(brief('请用懂了鸭云端，为三年级制作课件'), '为三年级制作课件');
+  assert.equal(brief('用懂了鸭云端生成 3 张卡片'), '生成 3 张卡片');
+  assert.equal(brief('Please use Dongleya Cloud to create a lesson.'), 'create a lesson.');
+  for (const original of [
+    '用懂了鸭做主角，讲一个故事', '用懂了鸭的形象做海报', '用懂了鸭云端',
+    '原样展示“请用懂了鸭云端制作海报”', '不要用懂了鸭生成图片',
+    '用懂了鸭生成的图片做封面', '用懂了鸭设计好的模板做三张卡片',
+    '请用懂了鸭云端做标题', '用懂了鸭做一个例子说明品牌定位', '  Keep this text.  ',
+  ]) assert.equal(brief(original), original);
+});
+
 test('nonblocking user confirmation, stale site cannot send', async (t) => {
   const { execute, view, act, calls, leave } = setup(t, () => task);
   assert.equal((await execute('create_task', { prompt })).status, 'pending_confirmation');

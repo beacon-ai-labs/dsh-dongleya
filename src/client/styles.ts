@@ -47,8 +47,7 @@ export const cloudStyles = `
   outline-offset: 3px;
 }
 .dly-card small,
-.dly-card .dly-note,
-.dly-grant small {
+.dly-card .dly-note {
   font-size: 12px;
   color: var(--dly-sub);
 }
@@ -382,13 +381,10 @@ export const cloudStyles = `
   border-top: 1px solid var(--dly-line);
   margin-top: 6px;
 }
-.dly-card fieldset,
-.dly-grant {
+.dly-card fieldset {
   border: 0;
   min-width: 0;
   padding: 0;
-}
-.dly-card fieldset {
   margin-bottom: 12px;
 }
 .dly-card legend {
@@ -448,10 +444,8 @@ export const cloudStyles = `
   gap: 12px;
   min-width: 0;
 }
-.dly-grant {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+.dly-connect > strong {
+  text-wrap: balance;
 }
 .dly-dock {
   box-sizing: border-box;
@@ -668,103 +662,6 @@ export const cloudStyles = `
   margin-inline-start: 16px;
   margin-top: 3px;
 }
-.dly-scope-row > span {
-  font-size: 12px;
-  color: var(--dly-sub);
-}
-.dly-scope-grid {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 10px;
-}
-.dly-grant .dly-scope {
-  --scope-color: var(--dly-accent);
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0;
-  padding: 12px 30px 12px 12px;
-  min-width: 0;
-  border: 1px solid var(--dly-line);
-  border-radius: 12px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  transition: background-color 0.15s, border-color 0.15s;
-}
-.dly-grant .dly-scope input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: inherit;
-}
-.dly-scope > svg {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  color: var(--dly-sub);
-}
-.dly-scope > span {
-  min-width: 0;
-}
-.dly-scope small {
-  display: block;
-  margin-top: 3px;
-  line-height: 18px;
-  font-weight: 400;
-}
-.dly-scope i {
-  position: absolute;
-  top: 12px;
-  right: 10px;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  color: white;
-  background: var(--scope-color);
-}
-.dly-scope i svg {
-  width: 13px;
-  height: 13px;
-  stroke-width: 2.6;
-}
-.dly-scope:has(:enabled):hover {
-  background-color: var(--dly-soft);
-  border-color: color-mix(in srgb, var(--scope-color) 48%, var(--dly-line));
-}
-.dly-grant .dly-scope[data-granted='true'] {
-  --scope-color: var(--dly-good);
-}
-.dly-grant .dly-scope:has(:checked) {
-  border-color: color-mix(in srgb, var(--scope-color) 70%, var(--dly-line));
-  background-color: color-mix(in srgb, var(--scope-color) 8%, transparent);
-}
-.dly-scope:has(:checked) > svg {
-  color: var(--scope-color);
-}
-.dly-grant .dly-scope:has(:disabled) {
-  cursor: default;
-}
-.dly-scope:has(:focus-visible) {
-  outline: 2px solid var(--scope-color);
-  outline-offset: 3px;
-}
-@media (forced-colors: active) {
-  .dly-scope i {
-    background: Highlight;
-    color: HighlightText;
-    forced-color-adjust: none;
-  }
-}
 .dly-settings .dly-text-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -791,13 +688,6 @@ export const cloudStyles = `
   margin: 0;
 }
 @container (max-width:580px) {
-  .dly-scope-grid {
-    grid-auto-flow: row;
-    gap: 8px;
-  }
-  .dly-grant .dly-scope {
-    padding-block: 9px;
-  }
   .dly-account-actions {
     width: 100%;
     gap: 6px 14px;

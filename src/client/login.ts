@@ -45,9 +45,9 @@ export async function requestLogin(
   return result;
 }
 
-// 首次连接仅请求基础权限。补充授权时由网页展示选项，最终权限以回调校验为准。
+// 设置页首次连接和补充授权都由网页展示全部可选项，实际权限以回调结果为准。
 export async function startSettingsLogin(site?: string, profile?: LoginChallenge, allowDetach = false) {
-  if (!profile) return requestLogin('start', site);
+  if (!profile) return requestLogin('start', site, undefined, { scopes });
   if (profile.fixed || !profile.connection || scopes.every((s) => profile.scopes?.includes(s))) {
     throw new LoginRequestError('connection_changed');
   }
