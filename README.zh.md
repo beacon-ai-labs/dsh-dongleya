@@ -2,13 +2,25 @@
 
 中文 | [English](README.en.md)
 
-面向 **DeepSeek Harness（DSH）** 的 [懂了鸭](https://dongleya.qq.com) 官方互动创作插件。
+[懂了鸭](https://dongleya.qq.com) 官方 **DeepSeek Harness（DSH）** 插件。在对话里制作互动课件、3D 演示、知识小游戏和绘本。默认在本地生成 HTML，也可以把现有作品上传预览，或直接交给懂了鸭云端创作。
 
-内置懂了鸭互动创作规范 `dly-html` Skill 与本地静态检查工具，**免登录**即可制作适合电脑、平板与手机多端适配的自包含 `index.html` 互动课件、3D 演示、知识小游戏与绘本；需要在线多端预览、生成分享链接或保存云端草稿时，支持通过**一键浏览器授权**自动连接懂了鸭账号，并支持在插件设置中**检查更新与后台自动更新**。
+[安装插件](#安装方式) · [云端创作指南](#云端创作指南) · [作品效果精选](#作品效果精选) · [工具列表](#工具列表)
+
+## 快速上手
+
+安装并启用插件后，选一句发给 DSH。
+
+| 你想做什么 | 可以这样说 | 需要的权限 |
+| --- | --- | --- |
+| 本地制作 | 帮我按懂了鸭规范做一个分数互动课件。拖动滑块改变分母，观察圆形如何等分。 | 无需登录懂了鸭 |
+| 上传已有 HTML | 检查当前目录的 `index.html`，上传到懂了鸭保存为草稿，给我预览链接。 | 连接账号即可 |
+| 云端生成（v0.2.0 起） | 请用懂了鸭云端制作一份分数互动课件。点击扇形给它上色，实时显示涂色部分占几分之几。 | 创建与续改。建议同时勾选查询进度和结果 |
+
+**云端生成、续改和提交追问答案都可能从当前连接的懂了鸭账号扣除创作积分。** 连接账号后仍需确认生成。作品保存为私有草稿，由你在懂了鸭网站决定是否发布。
 
 ## 作品效果精选
 
-点击任意封面即可在懂了鸭社区直接体验在线互动效果；装好插件后，也可以直接用自然语言让 DSH 照着懂了鸭规范帮你做同款动态课件、3D 场景、小游戏或绘本：
+点击封面，在浏览器里体验互动作品。
 
 <p align="center">
   <a href="https://dongleya.qq.com/community/items/plaza_mxn30j0r_y4dj" title="飞鲸小镇 · 3D 演示"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/3d-whale-town.webp" width="48.2%" alt="飞鲸小镇 · 3D 演示"></a>
@@ -19,93 +31,91 @@
   <a href="https://dongleya.qq.com/community/items/plaza_mxg4r75v_sz3n" title="我自己 · 互动绘本"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/book-myself.webp" width="48.2%" alt="我自己 · 互动绘本"></a>
 </p>
 
-## 核心功能
-
-- **免登录本地创作与多端检查**
-  - 自动注入 `dly-html` 创作规范（`skills/dly-html/SKILL.md`），覆盖电脑（`1440×810`、`1024×768`）、平板（`768×1024`）与手机（`352×447`、`390×753`）五档内容区视口。
-  - `dongleya_audit_html`：检查 `index.html` 是否单文件自包含、是否具备视口声明、是否误引未内联本地资源或超出体积限制。
-- **一键浏览器授权登录（免复制个人令牌）**
-  - `dongleya_login` 与 `dongleya_login_wait`：打开懂了鸭授权页确认后自动回传隔离的 `dlya_at_` 个人令牌，安全保存在 DSH 本地凭据库中。
-  - 支持在对话授权卡片及设置区一键连接与退出懂了鸭账号。
-- **云端草稿上传与源码同步**
-  - `dongleya_upload_work`：自动执行本地静态审计后两段式上传至懂了鸭保存为云端未发布草稿（支持传入 `target_creation_id` 更新已有草稿），返回多端预览与发布链接。
-  - `dongleya_list_drafts` 与 `dongleya_get_draft_source`：查看本人上传且尚未发布的草稿，按需拉取可用的 HTML 源码到本地工作区。
-  - `dongleya_whoami` 与 `dongleya_logout`：查看已连接账号资料，退出登录时同步撤销远端令牌。
-- **插件内置检查更新与自动更新**
-  - 在「插件 → 已安装插件 → 懂了鸭互动创作」配置区支持查看当前版本、开启/关闭后台自动更新及手动一键升级。
-
-| 工具名称 | 说明 |
-| --- | --- |
-| `dongleya_audit_html` | 免登录本地检查 `index.html` 自包含与多端适配规范 |
-| `dongleya_upload_work` | 上传本地作品到懂了鸭云端草稿并生成多端预览链接 |
-| `dongleya_list_drafts` | 列出本人上传且尚未发布的草稿 |
-| `dongleya_get_draft_source` | 按需拉取本人导入的未发布 HTML 草稿源码 |
-| `dongleya_login` / `dongleya_login_wait` | 发起并等待懂了鸭浏览器一键授权 |
-| `dongleya_whoami` / `dongleya_logout` | 查看已连接账号信息或退出并撤销令牌 |
-| `dongleya_create_task` | 按确认的需求新建或续改云端任务，等待用户确认费用 |
-| `dongleya_wait_task` | 查看进度、追问和本轮作品。可写授权下可能补存作品 |
-| `dongleya_stop_task` | 停止指明的任务轮次 |
-| `dongleya_list_works` | 搜索账号作品、按需翻页 |
-| `dongleya_get_account` | 查询昵称和可用积分 |
-
-## 使用云端创作
-
-默认在本地制作。已有 HTML 要在线预览时，直接上传草稿。发布由你在懂了鸭网页完成。
-
-1. 明确提出「用懂了鸭云端生成分数互动课件」。连接时可选择创建、跟踪、停止、作品或积分权限，以网页实际授予的权限为准。只上传成品可不选附加权限。
-2. 核对卡片上将发送的创作需求。例如「请用懂了鸭云端做一个分数课件」会显示为「做一个分数课件」。使用自定义站点时，请同时核对站点。点击「确认并生成」。**云端生成、续改和提交追问答案都可能从当前连接的懂了鸭账号扣除创作积分**。授权完成后仍需确认创作。仅有创建权限时，到网页跟踪任务。
-3. 在卡片上选择选项或填写答案，点击「提交并继续」。每段最多等待 5 次或 260 秒。生成时点「更多」可在网页查看任务、打开创作侧栏或取消等待。取消等待只暂停本地查询，点击「继续等待」可恢复。要结束本轮云端任务，请选择「停止云端生成」。
-4. 在支持侧栏的 DSH 中，可切换「本次创作」和「我的作品」，搜索账号下的作品。点击「打开作品」后，请在浏览器登录同一账号。服务暂不可用或未能确认提交结果时，先到网页核实，避免重复创建。
-
-作品在懂了鸭网站查看、编辑和发布。打开侧栏不会下载草稿源码。
-
-从设置、对话卡片或上传入口首次连接时，懂了鸭网页会列出可选权限。可以一次勾选所需权限，也可以全部不选，只连接基础功能。以后如需「补充权限」，请在网页保留已有权限并勾选至少一项新权限。权限已全部获得时，可直接管理授权和预算。更换授权后无法接管旧授权的任务。先处理已有任务，再到插件设置退出或重新授权。固定令牌用户需修改配置。可在 [个人令牌管理](https://dongleya.qq.com/tokens) 核实授权和预算。插件在 DSH 凭据库保存浏览器授权和有限任务索引。原请求仅在当前进程中短时保留用于重试，DSH 自身可能保存对话与工具参数。
-
 ## 安装方式
 
-### DeepSeek Harness 桌面端 / 网页端四步安装
+### DSH 桌面端和网页版
 
-1. 在左侧栏点 **插件**；
-2. 点击右上角 **＋ 添加插件**；
+1. 在左侧栏点「插件」，再点右上角「＋ 添加插件」。
+2. 在「包名或地址」中输入 `dsh-dongleya`，点击「安装」。
+3. 安装完成后点「立即启用」。如果已经关闭弹窗，可在「已安装插件」里打开「懂了鸭互动创作」右侧的开关。
+
+**云端创作需要插件 v0.2.0 或更高版本。** 在「插件 → 已安装插件 → 懂了鸭互动创作」中查看当前版本、检查更新或开启后台自动更新。DSH 在新版本观察期内可能安装上一版，也可以在安装时指定 npm 上已有的完整版本号。
+
+<details>
+<summary>查看安装截图</summary>
 
 ![第 1、2 步：在左侧栏点「插件」，再点右上角「＋ 添加插件」](https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/install-step-1-2.png)
-
-3. 在 **包名或地址** 中输入 `dsh-dongleya`，点击 **安装**；
-4. 安装完成后点击 **立即启用** 即可开始创作。
 
 <p align="center">
   <a href="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/install-step-3.png"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/install-step-3.png" width="48%" alt="第 3 步：输入 dsh-dongleya 后点击安装"></a>
   <a href="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/install-step-4.png"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/install-step-4.png" width="48%" alt="第 4 步：安装完成后点击立即启用"></a>
 </p>
 
-<details>
-<summary>安装小贴士：刚发的新版本为什么默认装成了上一版？或关闭窗口后去哪启用？</summary>
-
-- **新版本观察期提示**：DSH 内置的 pnpm 供应链安全策略会对刚发布不久的新版本设观察期，期间直接填 `dsh-dongleya` 会先装上一版；如需立刻使用最新版，可指定 npm 上已有的完整版本号（也可以在启用后进插件配置区点「检查更新 / 立即更新」）。
-- **还没点「立即启用」就关掉了弹窗？** 打开左侧栏「插件」，在「已安装插件」中找到 **懂了鸭互动创作**，打开右侧开关即可。
-
 </details>
 
-### 命令行（`dsh web` / 桌面端 CLI）
+### 命令行
+
 ```sh
+# 网页端
 dsh plugin --profile web add dsh-dongleya
-# 如使用桌面端 CLI，将 profile 改为 desktop：
-# dsh plugin --profile desktop add dsh-dongleya
-# 或从 GitHub 安装：
-# dsh plugin --profile web add github:beacon-ai-labs/dsh-dongleya
+# 桌面端
+dsh plugin --profile desktop add dsh-dongleya
+# 从 GitHub 安装到网页端
+dsh plugin --profile web add github:beacon-ai-labs/dsh-dongleya
 ```
 
-> 也可在 DSH「插件 → 发现 → 添加索引源」中直接填入本仓库索引地址，立即搜索与安装：
-> `https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json`
+也可以在 DSH「插件 → 发现 → 添加索引源」中填入以下地址。
 
-## 快速上手
+```text
+https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
+```
 
-1. 启用插件后，直接在对话中说：**「帮我用懂了鸭规范做一个小学生《三角形内角和》动态互动课件」**（此步无需登录）。
-2. 生成完成后，可以说：**「帮我检查并上传到懂了鸭生成多端预览链接」**。
-3. 若尚未连接账号，点击对话卡片中的**「去懂了鸭登录并授权」**完成微信或手机号登录确认，插件会自动回传令牌并继续上传。
+## 云端创作指南
+
+### 连接账号与选择权限
+
+首次使用时，点击对话卡片或插件设置中的「去懂了鸭登录并授权」。在网页上核对账号和预算，**一次勾选所需权限**，确认后回到 DSH。
+
+- 只上传本地作品时，可以不勾选任何附加权限。
+- 想在 DSH 里生成并收到作品卡片，勾选「创建与续改」和「查询进度和结果」。只授权创建时，需到网页跟踪任务。
+- 还可以按需勾选「停止指定轮次」「查询作品」「查询积分」。例如，授权后可以问「帮我查一下懂了鸭还剩多少创作积分」。
+
+以后需要更多权限时，在插件设置点「补充权限」，保留已有勾选并至少新增一项。更换授权后无法接管旧授权的任务，请先处理进行中的任务。使用固定令牌时，请在插件配置中更新令牌。你可以随时[管理授权和预算](https://dongleya.qq.com/tokens)。
+
+### 从确认需求到打开作品
+
+1. **核对需求。** 「请用懂了鸭云端」用于选择工具。确认卡会展示准备发送的创作需求。检查内容、作品形式和自定义站点，确认无误后点「确认并生成」。在 DSH 对话中，等待确认超过 2 分钟会自动取消，需求尚未提交。
+2. **查看进度。** 如果云端需要补充信息，在卡片上选择或填写答案，点「提交并继续」。生成期间点「更多」可以到网页查看任务，或在支持侧栏的 DSH 中打开创作侧栏。
+3. **打开作品。** 生成完成后，点作品卡片上的「打开作品」，在浏览器中使用同一账号查看、编辑或发布。侧栏可切换「本次创作」和「我的作品」并搜索作品。打开侧栏不会下载草稿源码。
+
+**等待暂停了怎么办？** 每次最多等待 5 次长轮询或 260 秒。等待超时或点击「取消等待」只会暂停本地查询，云端可能仍在生成。点「继续等待」即可跟踪原任务。要结束本轮，请点「停止云端生成」。如果提交结果不明，先在网页核实，避免重复创建。
+
+## 本地制作与草稿
+
+插件内置 `dly-html` 创作规范，指导 DSH 生成自包含的 `index.html`，适配电脑、平板和手机。上传前，插件会静态检查视口声明、未内联的本地资源和文件大小。你也可以单独要求检查。
+
+已有草稿可以按需更新。对于本人上传且尚未发布的 HTML 草稿，还可以请求取回可用的源码到本地工作区。
+
+## 工具列表
+
+| 工具 | 用途 |
+| --- | --- |
+| `dongleya_create_task` | 展示待确认的需求，确认后新建或续改云端任务 |
+| `dongleya_wait_task` | 查询进度、追问和本轮作品。有写权限时可能补存作品 |
+| `dongleya_stop_task` | 停止指定任务的当前轮次 |
+| `dongleya_list_works` | 搜索账号作品，按需翻页 |
+| `dongleya_get_account` | 查询昵称和可用创作积分 |
+| `dongleya_audit_html` | 静态检查本地单文件 HTML |
+| `dongleya_upload_work` | 上传草稿并返回预览链接，传入 `target_creation_id` 可更新已有草稿 |
+| `dongleya_list_drafts` | 列出本人上传且尚未发布的草稿 |
+| `dongleya_get_draft_source` | 按需取回符合条件的 HTML 草稿源码 |
+| `dongleya_login` / `dongleya_login_wait` | 发起浏览器授权并等待授权结果 |
+| `dongleya_whoami` / `dongleya_logout` | 查看当前账号，或退出并请求撤销令牌 |
+
+浏览器授权使用 OAuth 2.0 PKCE。插件在 DSH 凭据库保存授权和有限的任务索引。为支持重试，插件只在当前进程中短时保留原请求。DSH 本身可能保存对话与工具参数。
 
 ## 开源协议
 
 MIT
 
-本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库并展示插件信息。

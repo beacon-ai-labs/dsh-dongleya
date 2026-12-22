@@ -128,6 +128,7 @@ test('lib/index.js registers all 13 tools, dly-html skill, and runs audit + logi
     assert.equal(uploadBlocked.status, 'login_required');
     assert.ok(uploadBlocked.authorize_url.startsWith('https://dongleya.qq.com/oauth/dsh/authorize?'));
     assert.equal(new URL(uploadBlocked.authorize_url).searchParams.get('scope'), optionalPermissions);
+    assert.equal(new URL(uploadBlocked.authorize_url).searchParams.has('device_label'), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -282,6 +283,9 @@ test('owner routes handle DSH bridge origins, reject cross-site and never expose
   assert.equal(new URL(refreshed.authorize_url).searchParams.get('scope'), optionalPermissions);
   const basic = await (await send(origin, host, { action: 'start', scopes: [] })).json();
   assert.equal(new URL(basic.authorize_url).searchParams.has('scope'), false);
+  for (const challenge of [login, refreshed, basic]) {
+    assert.equal(new URL(challenge.authorize_url).searchParams.has('device_label'), false);
+  }
   assert.equal(login.attempt_id, undefined);
   assert.equal(login.expires_in, undefined);
   const blocked = await mock.registeredTools.get('dongleya_create_task').execute(
@@ -410,6 +414,7 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
   assert.equal(ctx.credentials.peek().authorization.accessToken, old.accessToken);
   const url = new URL(challenge.authorize_url);
   assert.equal(url.searchParams.get('scope'), 'creation:write creation:read');
+  assert.equal(url.searchParams.has('device_label'), false);
   const callback = new URL(url.searchParams.get('redirect_uri'));
   callback.searchParams.set('code', randomUUID());
   callback.searchParams.set('state', url.searchParams.get('state'));
@@ -484,7 +489,7 @@ test('account extension is bound to the owner connection and hides the device na
   assert.equal(new URL(challenge.authorize_url).searchParams.get('scope'), 'creation:read works:read');
   assert.ok(ctx.credentials.peek().authorization.accessToken === old.accessToken);
   assert.equal((await post({ action: 'cancel', attempt_id: challenge.attempt_id })).status, 200);
-  assert.equal(new URL(challenge.authorize_url).searchParams.get('device_label'), 'DeepSeek Harness');
+  assert.equal(new URL(challenge.authorize_url).searchParams.has('device_label'), false);
   const all = ['creation:write', 'creation:read', 'creation:stop', 'works:read', 'credits:read'];
   const setTask = (status) => ctx.credentials.modifyRecord('', (record) => {
     record.payload.activity = [{ ref: 'test', session: 'owner', updated: Date.now(), status }];

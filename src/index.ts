@@ -234,9 +234,9 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
         `当前 DSH 运行环境未提供本机回调端口，请前往 ${api.baseUrl}/tokens 创建个人令牌后填入插件配置的 token 字段。`,
       );
     }
-    const deviceLabel = 'DeepSeek Harness';
+    // 服务端已用应用名作为令牌名前缀，省略设备名时会自动追加短码。
     // 首次登录和上传也能在网页一次勾选所需权限。已有客户端明确指定的范围仍然有效。
-    const challenge = await api.auth.startBrowserLogin(callback.href, deviceLabel, signal, {
+    const challenge = await api.auth.startBrowserLogin(callback.href, undefined, signal, {
       scopes: optionalScopes, ...options,
     });
     return {

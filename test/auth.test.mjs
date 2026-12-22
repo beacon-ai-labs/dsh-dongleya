@@ -53,6 +53,7 @@ test('PKCE OAuth browser login flow completes callback, verifies S256 verifier, 
   const authorizeUrl = new URL(started.authorize_url);
   assert.equal(authorizeUrl.pathname, '/oauth/dsh/authorize');
   assert.equal(authorizeUrl.searchParams.get('client_id'), 'dsh_plugin');
+  assert.equal(authorizeUrl.searchParams.get('device_label'), 'DSH-Test');
   assert.equal(authorizeUrl.searchParams.get('code_challenge_method'), 'S256');
   assert.equal(authorizeUrl.searchParams.get('channel_link'), 'dsh_plugin');
 
