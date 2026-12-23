@@ -15,7 +15,16 @@ import {
   type Draft,
 } from './display';
 import { Activity, Glyph, Heading, Works } from './presentation';
-import { activeWaits, answerSlot, displaySlots, receiptFor, scheduleView, withReceipt, type Timeline, type Receipt } from './history';
+import {
+  activeWaits,
+  answerSlot,
+  displaySlots,
+  receiptFor,
+  scheduleView,
+  withReceipt,
+  type Timeline,
+  type Receipt,
+} from './history';
 import { answers, page, type View, type Action, type Question } from '../cloud';
 import { scopes, toolScopes } from '../scopes';
 import { dictionaries, localeNamespace, type Translate, type MessageKey } from './i18n';
@@ -285,11 +294,12 @@ function Connect({
     }
   }
   if (v.fixed) return <p>{t('fixedCloud')}</p>;
-  if (notice === 'linkedCloud' || notice === 'accessMissing') return <p role="status">{t(notice)}</p>;
+  if (notice === 'linkedCloud' || notice === 'accessMissing')
+    return <p role="status">{t(v.unresolved && notice === 'linkedCloud' ? 'connectedCheck' : notice)}</p>;
   return (
     <div className="dly-connect">
       {v.required && <strong>{t('scopeRequired', { permission: t(v.required) })}</strong>}
-      <small>{t(v.required === 'creation:write' ? 'chooseCreationAccess' : 'chooseAccess')}</small>
+      <small>{t(v.required?.startsWith('creation:') ? 'chooseCreationAccess' : 'chooseAccess')}</small>
       {v.status === 'scope_required' && <p>{t('rotateCloud')}</p>}
       {notice === 'active_tasks' && (
         <label>
@@ -328,6 +338,8 @@ function Connect({
 
 const buttons: Partial<Record<Action, MessageKey>> = {
   confirmCreate: 'startCloud',
+  edit: 'editBrief',
+  restore: 'restoreBrief',
   dismiss: 'cancelCloud',
   stop: 'stopCloud',
   cancelWait: 'pauseCloud',
@@ -393,6 +405,7 @@ type Props = {
   inactive?: boolean;
   query?: string;
   nextPage?: (cursor: string) => void;
+  openInPanel?: (ref: string) => void;
   tail?: boolean;
   wasQuestion?: boolean;
   questionRound?: string;
@@ -478,7 +491,7 @@ function Panel({ refId, session, t, saved, settings }: Props) {
       </div>
       <div hidden={library}>
         {state.task ? (
-          <Card {...props} inactive={library} refId={state.task} />
+          <Card key={state.task} {...props} inactive={library} refId={state.task} />
         ) : (
           <p className="dly-empty">{t('noTasks')}</p>
         )}
@@ -518,6 +531,7 @@ function Panel({ refId, session, t, saved, settings }: Props) {
             inactive={!library}
             query={query}
             nextPage={load}
+            openInPanel={(task) => change(old => old && { ...old, task, tab: 'task' })}
           />
         )}
       </div>
@@ -546,7 +560,11 @@ function DockMenu({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function AnswerSummary({ slot, rows, title }: {
+function AnswerSummary({
+  slot,
+  rows,
+  title,
+}: {
   slot: ReturnType<typeof answerSlot>;
   rows: NonNullable<View['answerHistory']>[number];
   title: string;
@@ -555,7 +573,10 @@ function AnswerSummary({ slot, rows, title }: {
   if (!owned) return null;
   return (
     <section className="dly-card dly-answered">
-      <strong><Glyph name="check" />{title}</strong>
+      <strong>
+        <Glyph name="check" />
+        {title}
+      </strong>
       <dl>
         {rows.map((row, j) => (
           <div key={j}>
@@ -565,6 +586,83 @@ function AnswerSummary({ slot, rows, title }: {
         ))}
       </dl>
     </section>
+  );
+}
+
+function Countdown({ until, t, editing }: { until: number; t: Translate; editing: boolean }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.ceil((until - performance.now()) / 1000));
+  return (
+    <>
+      <small role="timer">{t('confirmTime', { seconds })}</small>
+      {editing && seconds <= 20 && <strong role="status">{t('confirmSoon')}</strong>}
+    </>
+  );
+}
+
+type BriefDraft = { ref: string; revision: number; prompt: string; mode: string };
+
+function BriefEditor({
+  v,
+  t,
+  busy,
+  draft,
+  change,
+  save,
+  cancel,
+}: {
+  draft: BriefDraft;
+  change: (next: BriefDraft) => void;
+  v: View;
+  t: Translate;
+  busy: boolean;
+  save: (data: { prompt: string; content_mode?: string }) => void;
+  cancel: () => void;
+}) {
+  const { prompt, mode } = draft;
+  const unsupported = !!mode && !v.modes?.includes(mode);
+  return (
+    <div className="dly-editor">
+      <label>
+        {t('briefLabel')}
+        <textarea
+          value={prompt}
+          maxLength={20000}
+          rows={5}
+          disabled={busy}
+          onChange={(e) => change({ ...draft, prompt: e.target.value })}
+        />
+      </label>
+      <label>
+        {t('modeLabel')}
+        <select value={mode} disabled={busy} onChange={(e) => change({ ...draft, mode: e.target.value })}>
+          <option value="">{t('autoMode')}</option>
+          {unsupported && <option value={mode} disabled>{contentLabel(t, mode)}</option>}
+          {v.modes?.map((m) => (
+            <option key={m} value={m}>
+              {contentLabel(t, m)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="dly-row">
+        <button
+          type="button"
+          className="dongleya-primary"
+          disabled={busy || !prompt.trim() || unsupported}
+          onClick={() => save({ prompt, content_mode: mode || undefined })}
+        >
+          {t('saveBrief')}
+        </button>
+        <button type="button" className="dongleya-secondary" disabled={busy} onClick={cancel}>
+          {t('cancelEdit')}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -579,6 +677,7 @@ function Card({
   inactive,
   query,
   nextPage,
+  openInPanel,
   tail,
   wasQuestion,
   questionRound,
@@ -591,10 +690,15 @@ function Card({
   const [error, show] = useState<MessageKey>();
   const [tick, rerender] = useState(0);
   const [focus, select] = useState(refId);
+  const [editor, edit] = useState<BriefDraft>();
+  const [parent, back] = useState<string>();
+  const [verified, verify] = useState<string>();
   const refresh = () => rerender((n) => n + 1);
   useEffect(() => {
     if (inactive) return;
-    let cancelled = false, failures = 0, ref = focus;
+    let cancelled = false,
+      failures = 0,
+      ref = focus;
     let unsubscribe: (() => void) | undefined;
     async function load() {
       if (cancelled) return;
@@ -603,8 +707,16 @@ function Card({
           const next = await post('creation/view', ref ? { session, ref } : { session, call });
           if (cancelled || next.schemaVersion !== 2 || next.kind !== 'cloud') return;
           ref = next.task_ref;
-          set(next);
+          const remaining = next.confirmRemainingMs ?? (next.confirmUntil && next.confirmUntil - Date.now());
+          set(remaining === undefined ? next : { ...next, confirmUntil: performance.now() + remaining });
+          show(previous => previous === 'staleCloud' || previous === 'history' ? undefined : previous);
           failures = 0;
+          const expiresIn = next.recoveryRemainingMs || next.reconcileRemainingMs;
+          if (expiresIn && !next.busy && !next.retry_after_sec) {
+            const timer = setTimeout(load, expiresIn + 50);
+            unsubscribe = () => clearTimeout(timer);
+            return;
+          }
           if (
             !next.busy &&
             !next.retry_after_sec &&
@@ -647,15 +759,19 @@ function Card({
   const owned = useOwner(visible ? slots?.card : undefined, priority);
   const resolved = wasQuestion && v?.status === 'completed';
   const group = visible && !dock && !panel ? slots?.answers : undefined;
-  const summary = group && v?.answerHistory?.map((rows, i) => {
-    const origin = v.answerOrigins?.[i];
-    const slot = origin
-      ? answerSlot(group, origin, refId, questionRound, !!tail)
-      : { key: group + '/' + i, priority: wasQuestion ? 3 : tail ? 2 : 1 };
-    if (!slot.priority) return null;
-    const title = t(resolved && !owned ? 'answeredCompleted' : 'answeredCloud');
-    return <AnswerSummary key={slot.key} slot={slot} rows={rows} title={title} />;
-  }).filter(Boolean);
+  const summary =
+    group &&
+    v?.answerHistory
+      ?.map((rows, i) => {
+        const origin = v.answerOrigins?.[i];
+        const slot = origin
+          ? answerSlot(group, origin, refId, questionRound, !!tail)
+          : { key: group + '/' + i, priority: wasQuestion ? 3 : tail ? 2 : 1 };
+        if (!slot.priority) return null;
+        const title = t(resolved && !owned ? 'answeredCompleted' : 'answeredCloud');
+        return <AnswerSummary key={slot.key} slot={slot} rows={rows} title={title} />;
+      })
+      .filter(Boolean);
   if (v && !owned && !panel) {
     if (visible && resolved && !summary?.length)
       return (
@@ -668,18 +784,34 @@ function Card({
   }
   if (!v) return dock ? null : <div className="dly-card">{t(error ?? 'working')}</div>;
   const view = v;
-  async function act(action: Action, answers?: unknown) {
+  const editing = editor?.ref === view.task_ref && editor.revision === view.revision && !!view.buttons?.edit;
+  const selectedMode = editing ? editor.mode : v.content_mode;
+  async function act(action: Action, extra: object = {}) {
     lock(true);
     show(undefined);
     try {
-      await post('creation/act', {
+      const next = await post('creation/act', {
         session,
         ref: view.task_ref,
         revision: view.revision,
         nonce: view.buttons?.[action],
         action,
-        answers,
+        ...extra,
       });
+      if (next.task_ref && action === 'openTask' && openInPanel) {
+        openInPanel(next.task_ref);
+      } else if (next.task_ref) {
+        if (action === 'openTask') back(view.task_ref);
+        set(undefined);
+        select(next.task_ref);
+      }
+      if (action === 'restore' && editor?.ref === view.task_ref && typeof next.revision === 'number')
+        edit({ ...editor, revision: next.revision });
+      else {
+        if (action === 'edit' && editor)
+          set({ ...view, prompt: editor.prompt, content_mode: editor.mode || undefined, buttons: {} });
+        edit(undefined);
+      }
     } catch {
       show('staleCloud');
     } finally {
@@ -705,9 +837,13 @@ function Card({
       lock(false);
     }
   }
-  const title = resolved
-    ? t('completedAfterQuestion')
-    : label(t, v.paused && v.status === 'running' ? 'paused' : v.status);
+  const openTask = v.buttons?.openTask ? (task_id: string) => void act('openTask', { task_id }) : undefined;
+  const title =
+    v.code === 'CHECKING_SUBMISSION'
+      ? t('checkingSubmission')
+      : resolved
+        ? t('completedAfterQuestion')
+        : label(t, v.paused && v.status === 'running' ? 'paused' : v.status);
   const showSite = siteBadge(v.base_url, v.status);
   const complete = v.status === 'completed' && !!v.works?.length;
   const taskUrl = v.task_id && page(v.web_url, v.base_url, v.task_id, 'chat');
@@ -717,23 +853,49 @@ function Card({
   const controls = (
     <div className="dly-row">
       {(Object.keys(buttons) as Action[])
-        .filter((a) => v.buttons?.[a] && !(a === 'refresh' && complete) && (!compact || a === 'stop'))
+        .filter(
+          (a) =>
+            v.buttons?.[a] &&
+            !(a === 'refresh' && complete) &&
+            (!compact || a === 'stop' || a === 'cancelWait'),
+        )
         .map((a) => (
           <button
             key={a}
             type="button"
-            disabled={busy}
+            disabled={busy || (a === 'confirmCreate' && !!v.confirmUntil && performance.now() >= v.confirmUntil)}
             className={
-              ['confirmCreate', 'resume', 'retrySame'].includes(a) ? 'dongleya-primary' : 'dongleya-secondary'
+              ['confirmCreate', 'resume', 'retrySame', 'restore'].includes(a)
+                ? 'dongleya-primary'
+                : 'dongleya-secondary'
             }
-            onClick={() => void act(a)}
+            onClick={() =>
+              a === 'edit'
+                ? edit({
+                    ref: v.task_ref,
+                    revision: v.revision,
+                    prompt: v.prompt ?? '',
+                    mode: v.content_mode ?? '',
+                  })
+                : void act(a)
+            }
           >
             {a === 'stop' && <Glyph name="stop" />}
             {a === 'refresh' && <Glyph name="refresh" />}
             {t(buttons[a]!)}
           </button>
         ))}
-      {v.next_cursor && (!panel || query?.trim() === (v.query ?? '')) && (
+      {v.buttons?.nextTasks && (
+        <button
+          type="button"
+          className="dongleya-secondary"
+          disabled={busy}
+          onClick={() => void act('nextTasks')}
+        >
+          {t('nextCloud')}
+        </button>
+      )}
+      {v.tool === 'list_works' && v.next_cursor && (!panel || query?.trim() === (v.query ?? '')) && (
         <button
           className="dongleya-secondary"
           disabled={busy}
@@ -754,15 +916,12 @@ function Card({
       {asking && controls}
       {compact && (
         <div className="dly-row dly-account-links">
-          <Link className="dly-text-link" url={taskUrl}>{t('openTask')}</Link>
+          <Link className="dly-text-link" url={taskUrl}>
+            {t('openTask')}
+          </Link>
           {open && (
             <button type="button" className="dly-text-link" onClick={() => open(v.task_ref)}>
               {t('openPanel')}
-            </button>
-          )}
-          {v.buttons?.cancelWait && (
-            <button type="button" className="dly-text-link" disabled={busy} onClick={() => void act('cancelWait')}>
-              {t('pauseCloud')}
             </button>
           )}
         </div>
@@ -839,7 +998,60 @@ function Card({
           </select>
         )}
         {v.status === 'outcome_unknown' && v.buttons?.retrySame && <strong>{t('cost')}</strong>}
-        {v.prompt && (
+        {(v.unresolved || (v.status === 'outcome_unknown' && !v.buttons?.retrySame)) && (
+          <>
+            <p>{t('checkWebsite')}</p>
+            <Link className="dly-text-link" url={taskUrl || v.base_url}>{t('reviewWebsite')}</Link>
+            {!!v.reconcileRemainingMs && v.status === 'outcome_unknown' && (
+              <small>{t('reconcileLater')}</small>
+            )}
+            {owned && v.buttons?.acknowledge && (
+              <div className="dly-connect">
+                <label>
+                  <input type="checkbox" checked={verified === v.task_ref}
+                    onChange={e => verify(e.target.checked ? v.task_ref : undefined)} />
+                  {t('verifiedOutcome')}
+                </label>
+                <button type="button" className="dongleya-secondary" disabled={busy || verified !== v.task_ref}
+                  onClick={() => void act('acknowledge', { verified: true })}>
+                  {t('releaseHold')}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+        {parent && (
+          <button
+            type="button"
+            className="dly-text-link"
+            disabled={busy}
+            onClick={() => {
+              set(undefined);
+              select(parent);
+              back(undefined);
+            }}
+          >
+            {t('backList')}
+          </button>
+        )}
+        {v.confirmUntil && <Countdown until={v.confirmUntil} t={t} editing={editing} />}
+        {v.status === 'confirmation_expired' && <p>{t(v.buttons?.restore ? 'expiredHelp' : 'draftClosed')}</p>}
+        {v.status === 'error' && v.buttons?.restore && <p>{t('draftRetained')}</p>}
+        {editing && editor && (
+          <BriefEditor
+            draft={editor}
+            change={edit}
+            v={v}
+            t={t}
+            busy={busy}
+            cancel={() => edit(undefined)}
+            save={(data) => void act('edit', data)}
+          />
+        )}
+        {v.status === 'pending_confirmation' && selectedMode && v.modes && !v.modes.includes(selectedMode) &&
+          <p role="alert">{t('UNSUPPORTED_MODE')}</p>}
+        {v.status === 'pending_confirmation' && !!v.retry_after_sec && <p>{retryMessage(t, v.retry_after_sec)}</p>}
+        {v.prompt && !editing && (
           <>
             <div className="dly-request" tabIndex={0}>
               {v.prompt}
@@ -847,14 +1059,44 @@ function Card({
             <div className="dly-cost">
               <Glyph name="info" />
               <span>
-                {v.content_mode && <b>{contentLabel(t, v.content_mode)} · </b>}
+                <b>{v.content_mode ? contentLabel(t, v.content_mode) : t('autoMode')} · </b>
                 {t('cost')}
               </span>
             </div>
           </>
         )}
-        {v.tracking === false && v.tool === 'create_task' && <div>{t('writeOnly')}</div>}
-        <Works v={v} t={t} />
+        {v.tracking === false && v.tool === 'create_task' && (v.prompt || v.task_id) && (
+          <div>{t('writeOnly')}</div>
+        )}
+        {v.tasks &&
+          (v.tasks.length ? (
+            <div className="dly-scroll" role="list" aria-label={t('tasksHeading')}>
+              {v.tasks.map((row) => (
+                <div className="dly-task" key={row.task_id} role="listitem">
+                  <div>
+                    <strong>{row.title || row.task_id}</strong>
+                    <small>
+                      {label(t, row.status)} · {new Date(row.updated_at).toLocaleString()}
+                    </small>
+                    {row.available_actions.includes('continue_task') && <small>{t('canRevise')}</small>}
+                  </div>
+                  {openTask && (
+                    <button
+                      type="button"
+                      className="dongleya-secondary"
+                      disabled={busy}
+                      onClick={() => openTask(row.task_id)}
+                    >
+                      {t('checkTask')}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p>{t('emptyTasks')}</p>
+          ))}
+        <Works v={v} t={t} onTask={openTask} busy={busy} />
         {!complete && !compact && !asking && <Activity v={v} t={t} />}
         {v.credits !== undefined && (
           <div className="dly-balance">
@@ -865,15 +1107,33 @@ function Card({
             <b>{v.credits}</b>
           </div>
         )}
-        {v.paused && ['running', 'paused', 'submitted'].includes(v.status) && <p>{t('pausedCloud')}</p>}
-        {(v.code || v.error_code) && !(owned && v.status === 'scope_required' && v.required && v.buttons?.authorize) && (
-          <div role="alert">
-            {v.status === 'scope_required' && v.required ? t(v.required) : label(t, v.code || v.error_code!)}{' '}
-            {retryMessage(t, v.retry_after_sec)}
-          </div>
+        {v.connection_budget && (
+          <strong>{t('remainingBudget', { amount: v.connection_budget.remaining })}</strong>
         )}
+        {(v.status === 'account' || v.code === 'CREATION_DAILY_BUDGET_REACHED') && (
+          <small>{t('budgetHelp')}</small>
+        )}
+        {v.paused && ['running', 'paused', 'submitted'].includes(v.status) && <p>{t('pausedCloud')}</p>}
+        {(v.code || v.error_code) &&
+          v.code !== 'CHECKING_SUBMISSION' &&
+          !(owned && v.status === 'scope_required' && v.required && v.buttons?.authorize) && (
+            <div role="alert">
+              {v.status === 'scope_required' && v.required
+                ? t(v.required)
+                : label(t, v.code || v.error_code!)}{' '}
+              {retryMessage(t, v.retry_after_sec)}
+            </div>
+          )}
         {!v.round_id && v.status === 'needs_input' && v.code !== 'ROUND_REQUIRED' && (
           <p>{t('ROUND_REQUIRED')}</p>
+        )}
+        {v.status === 'needs_input' && v.questions && !v.busy && !v.buttons?.answer && (
+          <div className="dly-request">
+            {v.questions.map((q) => (
+              <p key={q.id}>{q.question}</p>
+            ))}
+            {v.round_id && <small>{t('readOnlyQuestion')}</small>}
+          </div>
         )}
         {owned && v.round_id && v.questions && v.buttons?.answer && (
           <QuestionForm
@@ -881,7 +1141,7 @@ function Card({
             qs={v.questions}
             t={t}
             busy={busy}
-            send={(a) => void act('answer', a)}
+            send={(answers) => void act('answer', { answers })}
           >
             <div className="dly-context">
               {v.text?.trim() && (
@@ -914,7 +1174,7 @@ function Card({
           </div>
         )}
         {error && <div role="alert">{t(error)}</div>}
-        {!asking && controls}
+        {!asking && !editing && controls}
         {compact ? (
           <DockMenu label={t('dockMore')}>{details}</DockMenu>
         ) : (

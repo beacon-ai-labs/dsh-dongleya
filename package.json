@@ -1,7 +1,7 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.2.0",
-  "description": "在 DSH 中制作互动课件、3D 演示、知识小游戏和绘本。本地创作无需登录懂了鸭，连接账号后可上传草稿或在云端创作。",
+  "version": "0.2.1",
+  "description": "懂了鸭互动创作 · Dongleya for DSH。懂了鸭团队出品。本地制作互动课件无需登录懂了鸭，连接账号后可上传草稿或使用云端创作。Build interactive courseware locally without a Dongleya login. Optional uploads and cloud creation by Dongleya.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -44,8 +44,8 @@
     "catalog": {
       "category": "tools",
       "summary": {
-        "en": "Create interactive lessons, 3D scenes, games and picture books in DSH without signing in to Dongleya. Connect your account to upload drafts or create in the cloud.",
-        "zh": "在 DSH 中制作互动课件、3D 演示、知识小游戏和绘本。本地创作无需登录懂了鸭，连接账号后可上传草稿或在云端创作。"
+        "en": "Interactive courseware, 3D demos, games and picture books for DSH by the Dongleya team. Create locally without a Dongleya login. Connect for optional draft uploads and cloud creation.",
+        "zh": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。制作互动课件、3D 演示、知识小游戏和绘本，本地创作无需登录懂了鸭。连接账号后可上传草稿或选择云端创作。"
       },
       "capabilities": [
         "tools",
@@ -124,9 +124,21 @@
     "懂了鸭",
     "互动课件",
     "动态课件",
+    "交互模拟",
+    "interactive simulation",
     "教学动画",
+    "3D 演示",
     "互动绘本",
-    "小游戏"
+    "小游戏",
+    "知识小游戏",
+    "懂了鸭互动创作",
+    "互动创作",
+    "云端创作",
+    "课件",
+    "interactive courseware",
+    "cloud creation",
+    "interactive lessons",
+    "interactive HTML"
   ],
   "author": "Dongleya (beacon-ai-labs)",
   "license": "MIT",

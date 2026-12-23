@@ -80,6 +80,7 @@ for (const extended of [true, false])
       'create_task',
       'wait_task',
       'stop_task',
+      'list_tasks',
       'list_works',
       'get_account',
       'login',

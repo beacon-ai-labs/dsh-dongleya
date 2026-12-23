@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import type { Connection, DongleyaApi } from './api';
 import { check, object, result, safeCode, type Fields } from './cloud';
-import { toolScopes, type CloudTool, type Scope } from './scopes';
+import { contentModes, rpcScopes, type RpcTool, type Scope } from './scopes';
 
 export class CloudError extends Error {
   constructor(
@@ -23,25 +23,32 @@ function retry(seconds: unknown, response: Response) {
   if (Number.isFinite(delay)) return Math.max(0, Math.ceil(delay));
 }
 export class CreationMcp {
-  private cache?: { id: string; until: number; tools: CloudTool[] };
+  private cache?: { id: string; until: number; tools: RpcTool[]; modes: string[] };
   constructor(readonly api: DongleyaApi) {}
 
   clear() {
     this.cache = undefined;
   }
 
+  modes(c: Connection) {
+    return this.cache?.id === c.id ? this.cache.modes : [];
+  }
+
   async list(c: Connection, signal?: AbortSignal, refresh = false) {
     if (!refresh && this.cache?.id === c.id && this.cache.until > Date.now()) return this.cache.tools;
     const response = await this.rpc(c, undefined, {}, signal, 10000);
     if (!Array.isArray(response.tools)) throw new CloudError('PROTOCOL');
-    const tools = (Object.keys(toolScopes) as CloudTool[]).filter((name) =>
+    const tools = (Object.keys(rpcScopes) as RpcTool[]).filter((name) =>
       (response.tools as unknown[]).some((t) => object(t) && t.name === name),
     );
-    this.cache = { id: c.id, until: Date.now() + 60000, tools };
+    const create = response.tools.find((t) => object(t) && t.name === 'create_task');
+    const advertised = create?.inputSchema?.properties?.content_mode?.enum;
+    const modes = contentModes.filter((mode) => Array.isArray(advertised) && advertised.includes(mode));
+    this.cache = { id: c.id, until: Date.now() + 60000, tools, modes };
     return tools;
   }
 
-  async call(c: Connection, tool: CloudTool, args: Fields, signal?: AbortSignal) {
+  async call(c: Connection, tool: RpcTool, args: Fields, signal?: AbortSignal) {
     const timeout = tool === 'wait_task' ? (args.timeout_sec ? 80000 : 25000) : 30000;
     let payload: Fields;
     for (let attempt = 0; ; attempt++) {
@@ -51,7 +58,7 @@ export class CreationMcp {
       } catch (err) {
         if (
           !(err instanceof CloudError) ||
-          (tool !== 'list_works' && tool !== 'get_account') ||
+          (tool !== 'list_tasks' && tool !== 'list_works' && tool !== 'get_account') ||
           attempt >= 2 ||
           !(err.httpStatus === 429 || err.code === 'RATE_LIMIT_EXCEEDED') ||
           (err.retryAfter ?? 0) > 10
@@ -70,7 +77,7 @@ export class CreationMcp {
 
   private async rpc(
     c: Connection,
-    tool: CloudTool | undefined,
+    tool: RpcTool | undefined,
     args: Fields,
     signal: AbortSignal | undefined,
     timeout: number,
@@ -117,8 +124,8 @@ export class CreationMcp {
           tool &&
           status === 403 &&
           code === 'AGENT_TOKEN_CREATION_NOT_ALLOWED' &&
-          data.required_scope === toolScopes[tool]
-            ? toolScopes[tool]
+          data.required_scope === rpcScopes[tool]
+            ? rpcScopes[tool]
             : undefined;
         if (required) this.clear();
         throw new CloudError(
@@ -133,11 +140,19 @@ export class CreationMcp {
       check(object(r));
       if (!tool) return r;
       check(Array.isArray(r.content) && (r.isError === undefined || typeof r.isError === 'boolean'));
-      const payload = JSON.parse(r.content.find((p) => p?.type === 'text' && typeof p.text === 'string')?.text);
+      const payload = JSON.parse(
+        r.content.find((p) => p?.type === 'text' && typeof p.text === 'string')?.text,
+      );
       check(object(payload));
       if (r.isError) {
         const code = safeCode(payload.error_code);
-        throw new CloudError(code ?? 'TOOL_ERROR', status, undefined, retry(payload.retry_after_sec, res), !code);
+        throw new CloudError(
+          code ?? 'TOOL_ERROR',
+          status,
+          undefined,
+          retry(payload.retry_after_sec, res),
+          !code,
+        );
       }
       return payload;
     } catch (error) {

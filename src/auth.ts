@@ -48,6 +48,20 @@ export interface BrowserLoginChallenge {
   expiresAt: number;
 }
 
+export class UnresolvedSubmission extends Error {}
+
+// An unanswered write outlives its in-memory replay window. Only an explicit
+// acknowledgement may release the reservation, never passage of time alone.
+export const recoveryMs = 15 * 60 * 1000;
+
+export function finishedTask(status: string) {
+  return ['completed', 'stopped', 'failed', 'insufficient_credits'].includes(status);
+}
+
+export function unresolved(entry: Activity) {
+  return entry.status === 'submitting' || entry.status === 'outcome_unknown';
+}
+
 export interface Activity {
   ref: string;
   session: string;
@@ -236,9 +250,28 @@ export class DongleyaAuthorization {
     return g.authorization?.connectionId === id ? (g.activity ?? []) : [];
   }
 
+  async acknowledge(id: string, ref: string, digest: string) {
+    await this.change((g) => {
+      const records = g.activity ?? [];
+      const entry = records.find(a => a.ref === ref);
+      if (g.authorization?.connectionId !== id || !entry || entry.digest !== digest ||
+          !unresolved(entry) || Date.now() - entry.updated < recoveryMs)
+        throw new UnresolvedSubmission();
+      return {
+        ...g,
+        activity: records.filter(a => a !== entry),
+        activityVersion: (g.activityVersion ?? 0) + 1,
+      };
+    });
+  }
+
   async record(id: string, entry: Activity) {
     await this.change((g) => {
       if (g.authorization?.connectionId !== id) throw new LoginAttemptError('connection_changed');
+      // Reserve the request inside the credential store's atomic update, including across windows.
+      if (entry.status === 'submitting' && entry.digest && g.activity?.some(a =>
+        a.ref !== entry.ref && a.digest === entry.digest && unresolved(a)))
+        throw new UnresolvedSubmission();
       const existing = g.activity?.find((a) => a.ref === entry.ref);
       if (
         existing &&
@@ -251,15 +284,15 @@ export class DongleyaAuthorization {
         return;
       const others = (g.activity ?? [])
         .filter((a) => a.ref !== entry.ref)
-        .map((a) =>
-          entry.task &&
-          a.task === entry.task &&
-          active(a) &&
-          !['outcome_unknown', 'submitting'].includes(a.status) &&
-          ['completed', 'failed', 'stopped', 'insufficient_credits', 'running', 'needs_input'].includes(entry.status)
-            ? { ...a, status: 'superseded' }
-            : a,
-        );
+        .map((a) => {
+          if (!entry.task || a.task !== entry.task || !active(a) || unresolved(a)) return a;
+          const finished = finishedTask(entry.status);
+          if (!finished && entry.status !== 'running' && entry.status !== 'needs_input') return a;
+          // Keep the current reference in each chat. A second read does not start a round.
+          if (entry.round && entry.round === a.round && (finished || entry.session !== a.session))
+            return { ...a, status: entry.status, updated: entry.updated };
+          return { ...a, status: 'superseded' };
+        });
       const records = [entry, ...others];
       let finished = 0;
       const activity = records.filter(
@@ -293,7 +326,11 @@ export class DongleyaAuthorization {
       ) {
         throw new LoginAttemptError('connection_changed');
       }
-      if (current && g.activity?.some((a) => a.status === 'submitting' || (active(a) && !options.allowDetach))) {
+      // A crashed client may leave a reservation behind. Keep the normal
+      // detach warning, but allow a deliberate grant change after the replay window.
+      if (current && g.activity?.some((a) =>
+        (a.status === 'submitting' && Date.now() - a.updated < recoveryMs) ||
+        (active(a) && !options.allowDetach))) {
         throw new LoginAttemptError('active_tasks');
       }
       const pending = g.browser;

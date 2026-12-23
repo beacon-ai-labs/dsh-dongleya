@@ -14,7 +14,7 @@ export function contentLabel(t: Translate, ...values: (string | undefined)[]) {
 }
 
 export function headingKey(tool: View['tool']) {
-  return tool === 'list_works' ? 'worksHeading' : tool === 'get_account' ? 'creditsHeading' : 'cloud';
+  return tool === 'list_tasks' ? 'tasksHeading' : tool === 'list_works' ? 'worksHeading' : tool === 'get_account' ? 'creditsHeading' : 'cloud';
 }
 
 export function siteBadge(base: string, status: View['status']) {

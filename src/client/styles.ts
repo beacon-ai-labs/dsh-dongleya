@@ -272,6 +272,38 @@ export const cloudStyles = `
   max-height: 170px;
   padding: 12px;
 }
+.dly-editor, .dly-editor label, .dly-task > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.dly-editor {
+  gap: 12px;
+}
+.dly-editor :is(textarea, select) {
+  font: inherit;
+  color: inherit;
+  background: var(--dly-soft);
+  border: 1px solid var(--dly-line);
+  border-radius: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  resize: vertical;
+}
+.dly-task {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 4px;
+}
+.dly-task + .dly-task {
+  border-top: 1px solid var(--dly-line);
+}
+.dly-task button {
+  flex: none;
+}
 .dly-cost {
   display: flex;
   align-items: flex-start;

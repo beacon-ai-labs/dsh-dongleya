@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { contentModes, type CloudTool } from './scopes';
+import { contentModes, taskFilters, type CloudTool } from './scopes';
 import { object, type Fields } from './cloud';
 import type { Creation } from './creation';
 
@@ -12,10 +12,20 @@ const definitions = {
     parameters: {
       prompt: {
         type: 'string',
-        description: '只传创作需求。省去单纯指定工具的“帮我用懂了鸭”“请用懂了鸭云端”等话语，保留原文中的要求、限制、引文和作品里的品牌名称。含义不明时保留原文。',
+        description:
+          '只传创作需求。省去单纯指定工具的“帮我用懂了鸭”“请用懂了鸭云端”等话语，保留原文中的要求、限制、引文和作品里的品牌名称。含义不明时保留原文。',
       },
-      content_mode: { type: 'string', enum: contentModes },
-      task_id: { type: 'string' },
+      content_mode: {
+        type: 'string',
+        enum: contentModes,
+        description:
+          '用户明确指定交互模拟（互动课件、动态课件）用 interactive-simulation，学习卡片用 study-cards，知识海报用 knowledge-poster。互动知识卡、点击切换或标题中的“海报”不能单独确定形式，保留交互要求并省略此字段。无法支持时先告知，勿改成其他形式。',
+      },
+      task_id: {
+        type: 'string',
+        description:
+          '续改用原任务号。通过列表找回时先查询最新状态，只用允许 continue_task 的关联任务号，不能用作品号。',
+      },
       retry_ref: ref,
     },
   },
@@ -25,14 +35,28 @@ const definitions = {
     parameters: { task_id: task, task_ref: ref, timeout_sec: { type: 'integer' } },
   },
   stop_task: {
-    description: '仅用户明确要求停止生成时停止指定轮次。缺少轮次先查询并让用户确认。取消等待无需调用。',
+    description: '仅用户明确要求停止生成时停止指定轮次。缺少轮次先查询并让用户确认。暂停查询无需调用。',
     parameters: { task_id: task, round_id: task, task_ref: ref },
   },
+  list_tasks: {
+    description:
+      '查找当前连接的云端任务，包括其他对话中尚未生成作品的任务。服务需支持此功能。列表是快照，先用原任务号和 dongleya_wait_task（timeout_sec=0） 核对进度。空页也可能有 next_cursor，翻页沿用原筛选。',
+    parameters: {
+      query: { type: 'string' },
+      limit: { type: 'integer' },
+      cursor: { type: 'string' },
+      status: { type: 'string', enum: taskFilters, description: 'active 包含生成中和待回答。' },
+    },
+  },
   list_works: {
-    description: '只读查询懂了鸭账号作品。用户要求翻页时沿用原查询及返回的 cursor。',
+    description:
+      '只读查询懂了鸭账号作品。仅当作品有 task_id 和 continue_task 才可在原任务续改。用户要求翻页时沿用原查询及返回的 cursor。',
     parameters: { query: { type: 'string' }, limit: { type: 'integer' }, cursor: { type: 'string' } },
   },
-  get_account: { description: '只读查询懂了鸭昵称和可用积分。', parameters: {} },
+  get_account: {
+    description: '只读查询懂了鸭昵称、可用积分和服务提供的连接预算。余额不代表可提交，未返回预算时额度未知。',
+    parameters: {},
+  },
 } as const;
 
 export function cloudTools(ctx: any, current: () => Creation) {
@@ -55,7 +79,8 @@ export function cloudTools(ctx: any, current: () => Creation) {
                 (object(value) && value.status === 'needs_input'
                   ? '请在懂了鸭卡片中查看问题和最新进度。'
                   : '懂了鸭 · ' + (object(value) ? value.status : '')) +
-                '\n[dongleya-card]' + JSON.stringify(value),
+                '\n[dongleya-card]' +
+                JSON.stringify(value),
             },
           ],
         },
@@ -63,7 +88,9 @@ export function cloudTools(ctx: any, current: () => Creation) {
           const controller = new AbortController();
           running.set(controller, exec.agent);
           try {
-            const signal = exec.signal ? AbortSignal.any([exec.signal, controller.signal]) : controller.signal;
+            const signal = exec.signal
+              ? AbortSignal.any([exec.signal, controller.signal])
+              : controller.signal;
             const result = await current().execute(
               name,
               args as Fields,

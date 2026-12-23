@@ -75,7 +75,7 @@ function createMockCtx(workspaceRoot) {
   return { ctx, registeredTools, registeredSkills, registeredRoutes, registeredFetchHandlers };
 }
 
-test('lib/index.js registers all 13 tools, dly-html skill, and runs audit + login_required upload flow', async () => {
+test('lib/index.js registers all 14 tools, dly-html skill, and runs audit + login_required upload flow', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-dly-plugin-'));
   try {
     await writeFile(
@@ -100,6 +100,7 @@ test('lib/index.js registers all 13 tools, dly-html skill, and runs audit + logi
       'dongleya_get_account',
       'dongleya_get_draft_source',
       'dongleya_list_drafts',
+      'dongleya_list_tasks',
       'dongleya_list_works',
       'dongleya_login',
       'dongleya_login_wait',
@@ -354,7 +355,7 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
       return Response.json({
         jsonrpc: '2.0',
         id,
-        result: { tools: token === old.accessToken ? [] : [{ name: 'create_task' }, { name: 'wait_task' }] },
+        result: { tools: [{ name: 'create_task' }, { name: 'wait_task' }] },
       });
     requests.push(params.name);
     return Response.json(

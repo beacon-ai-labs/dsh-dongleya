@@ -1,4 +1,4 @@
-import { contentModes, type CloudTool, type Scope } from './scopes';
+import { contentModes, taskFilters, type RpcTool, type CloudTool, type Scope } from './scopes';
 import { normalizeSiteUrl } from './sites';
 
 export type Fields = Record<string, unknown>;
@@ -24,12 +24,41 @@ function creativeBrief(prompt: string) {
     // “用懂了鸭生成的图片”指素材，“用懂了鸭做主角”指定作品内容。
     if (/^(?:生成|制作|创作|设计|绘制|修改|续改|做)(?:好|出|过|完成)?的/u.test(body)) return prompt;
     if (/^做(?:一)?(?:个|次)(?:例子|示例|主角|角色|标题|案例)/u.test(body)) return prompt;
-    if (/^(?:生成|制作|创作|设计|绘制|修改|续改|把|将|做(?:一|个|份|张|套|段|本|款|下))\s*\S/u.test(body)) return body;
+    if (/^(?:生成|制作|创作|设计|绘制|修改|续改|把|将|做(?:一|个|份|张|套|段|本|款|下))\s*\S/u.test(body))
+      return body;
     if (zh[0].includes('云端') && /^(?:为|给|面向|围绕)\S/u.test(body)) return body;
     return prompt;
   }
-  const en = /^\s*(?:please\s+)?use\s+dongleya(?:\s+cloud)?\s+to\s+(?=(?:create|make|generate|design|revise|edit)\s+\S)/i;
+  const en =
+    /^\s*(?:please\s+)?use\s+dongleya(?:\s+cloud)?\s+to\s+(?=(?:create|make|generate|design|revise|edit)\s+\S)/i;
   return prompt.replace(en, '');
+}
+
+// Ignore a guessed poster or flashcard format for an ambiguous interactive request.
+// Only the model's initial suggestion is checked. A choice in the editor is explicit.
+function suggestedMode(prompt: string, mode: string | undefined) {
+  if (mode !== 'knowledge-poster' && mode !== 'study-cards') return mode;
+  const titles = /《[^》]*》|(?:标题|题目|名为|叫做|title[d]?)\s*(?:为|是|叫|写|[:：])?\s*(?:「[^」]*」|“[^”]*”|"[^"]*")/giu;
+  const brief = prompt.replace(titles, '');
+  const explicit =
+    mode === 'knowledge-poster'
+      ? /海报|\bposters?\b/giu
+      : /学习卡|记忆卡|闪卡|\b(?:study\s*cards?|flashcards?)\b/giu;
+  // A quantified deliverable may itself be quoted. Do not count a topic or a title.
+  const cues = /主题|标题|点击切换|点按切换|互动|交互|演示|游戏|动画|绘本|课件/u.test(brief)
+    ? brief
+    : prompt.replace(titles, (title, offset: number) => {
+        const prefix = prompt.slice(Math.max(0, offset - 5), offset);
+        return title.startsWith('《') && /(?:制作|做|生成|设计|创建|画)一?[张套组个份]$/u.test(prefix) ? title : '';
+      });
+  // A later correction can either request or reject the same format.
+  const negated = /(?:不要|(?:^|[，。！？,;.!?\s]|请)别|别(?=做|再|用|画|生成|制作|选)|不做|不需要|无需|不用|\b(?:no|not|without)\b)[^，。！？,;.!?]{0,12}$/iu;
+  let requested: boolean | undefined;
+  for (const match of cues.matchAll(explicit))
+    requested = !negated.test(cues.slice(Math.max(0, match.index - 24), match.index));
+  if (requested !== undefined) return requested ? mode : undefined;
+  if (/互动知识卡|点击切换|点按切换|click to switch/iu.test(brief) || explicit.test(prompt)) return;
+  return mode;
 }
 
 function optional(value: unknown, max = 2000) {
@@ -59,10 +88,22 @@ export function parameters(name: CloudTool, data: Fields): Fields {
     keys(data, ['prompt', 'task_id', 'content_mode']);
     const mode = data.content_mode;
     check(mode === undefined || (typeof mode === 'string' && contentModes.includes(mode)));
+    const prompt = creativeBrief(str(data.prompt, 20000));
     return {
-      prompt: creativeBrief(str(data.prompt, 20000)),
+      prompt,
       task_id: data.task_id === undefined ? undefined : task(),
-      content_mode: mode,
+      content_mode: suggestedMode(prompt, mode),
+    };
+  }
+  if (name === 'list_tasks') {
+    keys(data, ['query', 'status', 'limit', 'cursor']);
+    const status = data.status === undefined ? 'all' : data.status;
+    check(typeof status === 'string' && taskFilters.includes(status));
+    return {
+      status,
+      query: optional(data.query, 100),
+      limit: integer(data.limit === undefined ? 10 : data.limit, 1, 20),
+      cursor: taskCursor(data.cursor),
     };
   }
   if (name === 'list_works') {
@@ -135,7 +176,10 @@ function questions(value: unknown) {
   const ids = new Set<string>();
   return value.map((q) => {
     check(
-      object(q) && q.ask_id === value[0].ask_id && typeof q.multi_select === 'boolean' && Array.isArray(q.options),
+      object(q) &&
+        q.ask_id === value[0].ask_id &&
+        typeof q.multi_select === 'boolean' &&
+        Array.isArray(q.options),
     );
     const key = str(q.id, 32);
     check(!ids.has(key));
@@ -194,19 +238,86 @@ export function answers(qs: Question[], raw: unknown) {
     return { ask_id: q.ask_id, question_id: q.id, option_ids: ids, text };
   });
 }
+function taskCursor(value: unknown) {
+  if (value === undefined) return;
+  check(typeof value === 'string' && /^\d{1,15}\|[a-zA-Z0-9:_-]{1,192}$/u.test(value));
+  return value;
+}
+
+function allowed(raw: unknown, names: string[]) {
+  return names.filter((name) => Array.isArray(raw) && raw.includes(name));
+}
+function tasks(raw: unknown, base: string, limit: number) {
+  check(Array.isArray(raw) && raw.length <= limit);
+  return raw.map((row) => {
+    check(object(row) && typeof row.title === 'string' && row.title.length <= 2000);
+    const task_id = id(row.task_id);
+    const status = str(row.status, 64);
+    check(taskFilters.slice(2).includes(status));
+    const updated_at = str(row.updated_at, 64);
+    check(Number.isFinite(Date.parse(updated_at)));
+    const actions = ['wait_task'];
+    if (status === 'running') actions.push('stop_task');
+    else if (status === 'needs_input') actions.push('reply_task');
+    else actions.push('continue_task');
+    return {
+      task_id,
+      round_id: id(row.round_id),
+      title: row.title,
+      status,
+      updated_at,
+      web_url: page(row.web_url, base, task_id, 'chat'),
+      available_actions: allowed(row.available_actions, actions),
+    };
+  });
+}
+
+function budget(raw: unknown) {
+  if (!object(raw)) return;
+  const amount = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined);
+  const remaining = amount(raw.remaining);
+  if (remaining === undefined) return;
+  return {
+    remaining,
+    daily_limit: amount(raw.daily_limit),
+    used_today: amount(raw.used_today),
+    pending: amount(raw.pending),
+    reset_at:
+      typeof raw.reset_at === 'string' &&
+      raw.reset_at.length <= 64 &&
+      Number.isFinite(Date.parse(raw.reset_at))
+        ? raw.reset_at
+        : undefined,
+  };
+}
+
 export function works(value: unknown, base: string) {
   check(Array.isArray(value));
   const rows = value.map((w) => {
     check(object(w) && typeof w.published === 'boolean');
     const key = id(w.id);
+    // Optional associations must never hide an otherwise readable work.
+    let task_id: string | undefined;
+    if (Array.isArray(w.available_actions) && w.available_actions.includes('continue_task')) {
+      try {
+        task_id = id(w.task_id);
+      } catch {
+        /* No verified association. */
+      }
+    }
+    const url = page(w.url, base, key, 'view');
+    const actions = url ? ['preview'] : [];
+    if (task_id) actions.push('continue_task');
     return {
       id: key,
+      task_id,
+      available_actions: allowed(w.available_actions, actions),
       title: str(w.title, 2000),
       type: str(w.type, 128),
       display_content_type: optional(w.display_content_type, 128),
       published: w.published,
       updated_at: optional(w.updated_at, 64),
-      url: page(w.url, base, key, 'view'),
+      url,
       cover_url: cover(w.cover_url),
     };
   });
@@ -222,6 +333,11 @@ export interface Result {
   works?: ReturnType<typeof works>;
   works_unavailable?: boolean;
   questions?: Question[];
+  tasks?: ReturnType<typeof tasks>;
+  connection_budget?: ReturnType<typeof budget>;
+  service_action?: string;
+  hint?: string;
+  result_kind?: 'works' | 'text' | 'unavailable' | 'empty';
   credits?: number;
   nickname?: string;
   next_cursor?: string;
@@ -229,8 +345,13 @@ export interface Result {
 }
 export const actions = [
   'confirmCreate',
+  'edit',
+  'restore',
+  'openTask',
+  'nextTasks',
   'dismiss',
   'retrySame',
+  'acknowledge',
   'answer',
   'stop',
   'cancelWait',
@@ -252,12 +373,18 @@ export interface View extends Result {
   fixed?: boolean;
   tracking?: boolean;
   paused?: boolean;
+  unresolved?: boolean;
   busy?: boolean;
   code?: string;
   retry_after_sec?: number;
   next_action?: string;
   // Owner-only fields. Never included in the tool output.
   historyOnly?: boolean;
+  modes?: string[];
+  confirmUntil?: number;
+  confirmRemainingMs?: number;
+  recoveryRemainingMs?: number;
+  reconcileRemainingMs?: number;
   answerHistory?: { title: string; values: string[] }[][];
   answerOrigins?: { round: string; ref: string }[];
   query?: string;
@@ -266,28 +393,47 @@ export interface View extends Result {
   content_mode?: string;
   recent?: { ref: string; task: string; status: string; updated: number }[];
 }
-export function result(name: CloudTool, args: Fields, data: unknown, base: string): Result {
+export function result(name: RpcTool, args: Fields, data: unknown, base: string): Result {
   check(object(data) && !data.error);
   if (name === 'get_account') {
     check(typeof data.credits === 'number' && Number.isFinite(data.credits));
     check(typeof data.nickname === 'string' && data.nickname.length <= 512);
-    return { status: 'account', credits: data.credits, nickname: data.nickname };
+    const connection_budget = budget(data.connection_budget);
+    return {
+      status: 'account',
+      credits: data.credits,
+      nickname: data.nickname,
+      ...(connection_budget && { connection_budget }),
+    };
   }
+  if (name === 'list_tasks')
+    return {
+      status: 'tasks',
+      tasks: tasks(data.tasks, base, Number(args.limit ?? 10)),
+      next_cursor: taskCursor(data.next_cursor),
+    };
   if (name === 'list_works')
     return { status: 'works', works: works(data.works, base), next_cursor: cursor(data.next_cursor) };
   const task_id = id(data.task_id);
   check(!args.task_id || task_id === args.task_id);
   if (name === 'stop_task') {
-    check(data.stopped === true);
+    check(data.stopped === true && (data.round_id === undefined || data.round_id === args.round_id));
     return { task_id, round_id: id(args.round_id), status: 'stopped' };
   }
   const status = str(data.status, 64);
-  const create = name === 'create_task';
+  const create = name === 'create_task' || name === 'reply_task';
   check(
     ['running', 'needs_input', 'completed', 'stopped', 'failed', 'insufficient_credits'].includes(status) ||
       (create && ['submitted', 'superseded'].includes(status)),
   );
+  // Remote hints are free text. Keep only known action codes and derive local instructions.
+  const service_action =
+    typeof data.next_action === 'string' &&
+    ['wait', 'refresh', 'deliver', 'ask_user', 'stop_and_explain'].includes(data.next_action)
+      ? data.next_action
+      : undefined;
   const baseResult = {
+    service_action,
     task_id,
     // Keep the key even when absent so a merged snapshot clears any stale round.
     round_id: !create && data.round_id === undefined ? undefined : id(data.round_id),
@@ -301,10 +447,22 @@ export function result(name: CloudTool, args: Fields, data: unknown, base: strin
   const note = optional(data.text, 100000);
   return {
     ...baseResult,
+    result_kind:
+      status !== 'completed'
+        ? undefined
+        : data.works_unavailable || !items
+          ? 'unavailable'
+          : items.length
+            ? 'works'
+            : note
+              ? 'text'
+              : 'empty',
     // Once a work exists, its validated receipt supersedes the generated closing message.
     text: status === 'completed' && items?.length ? undefined : note,
     progress: data.progress?.map((p) => {
-      check(object(p) && typeof p.status === 'string' && ['running', 'completed', 'failed'].includes(p.status));
+      check(
+        object(p) && typeof p.status === 'string' && ['running', 'completed', 'failed'].includes(p.status),
+      );
       return { name: str(p.name, 1000), status: p.status };
     }),
     questions: status === 'needs_input' ? questions(data.questions) : undefined,

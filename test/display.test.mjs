@@ -29,7 +29,7 @@ const zh = translate('zh'),
   en = translate('en');
 
 test('creation and work types are readable in both languages, including fallback formats', () => {
-  assert.equal(contentModes.length, 11);
+  assert.equal(contentModes.length, 10);
   for (const kind of [
     ...contentModes,
     'playground',
@@ -49,7 +49,8 @@ test('creation and work types are readable in both languages, including fallback
     assert.notEqual(contentLabel(en, kind), en('kind-other'));
     assert.match(contentLabel(en, kind), /^[A-Z0-9]/);
   }
-  assert.equal(contentLabel(zh, 'interactive-simulation', 'playground'), '互动模拟');
+  assert.equal(contentLabel(zh, 'interactive-simulation', 'playground'), '交互模拟');
+  assert.equal(contentLabel(en, 'interactive-simulation'), 'Interactive Simulation');
   assert.equal(contentLabel(en, 'picture_book'), 'Picture book');
   assert.equal(contentLabel(zh, 'new-format', 'playground'), '互动作品');
   assert.equal(contentLabel(zh, 'new-format'), '作品');

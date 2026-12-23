@@ -27,6 +27,10 @@ export function DongleyaAccountStatus({
   const [profile, save] = useState<LoginChallenge>();
   const [detach, allow] = useState(false);
   const granted = profile?.scopes ?? [];
+  const grouped = ['creation:read', 'creation:write', 'creation:stop'].every(scope => granted.some(s => s === scope));
+  const permissions = grouped
+    ? [t('groupCreation'), ...granted.filter(s => !s.startsWith('creation:')).map(scope => t(scope))]
+    : granted.map(scope => t(scope));
   const canExtend = profile?.connection && !profile.fixed && scopes.some((s) => !granted.includes(s));
   function connected(value: LoginChallenge) {
     allow(false);
@@ -184,8 +188,8 @@ export function DongleyaAccountStatus({
             <small>{t('fixedCloud')}</small>
           ) : pending && profile ? (
             <small>{t('keepOriginal')}</small>
-          ) : granted.length > 0 && (
-            <small>{granted.map((scope) => t(scope)).join(' · ')}</small>
+          ) : profile && (
+            <small>{permissions.length ? permissions.join(' · ') : t('uploadOnly')}</small>
           )}
         </div>
         <div className="dly-account-actions">

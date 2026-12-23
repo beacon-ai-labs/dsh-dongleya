@@ -58,7 +58,7 @@ export function Heading({
   compact?: boolean;
 }) {
   const working = !v.paused && ['checking', 'submitting', 'running'].includes(v.status);
-  const done = ['completed', 'account', 'works'].includes(v.status);
+  const done = ['completed', 'account', 'works', 'tasks'].includes(v.status);
   const warning = ['error', 'failed', 'outcome_unknown', 'insufficient_credits', 'stop_unconfirmed'].includes(
     v.status,
   );
@@ -158,12 +158,12 @@ function Thumbnail({ src, kind, title, t }: { src?: string; kind: string; title:
     </button>
   );
 }
-export function Works({ v, t }: { v: View; t: Translate }) {
+export function Works({ v, t, onTask, busy }: { v: View; t: Translate; onTask?: (task: string) => void; busy: boolean }) {
   const items = v.works ?? [];
   return (
     <>
       {(v.works_unavailable || (v.status === 'completed' && !items.length)) && (
-        <p className="dly-note">{t('missingWorks')}</p>
+        <p className="dly-note">{t(v.result_kind === 'text' ? 'textOnly' : v.result_kind === 'empty' ? 'emptyResult' : 'missingWorks')}</p>
       )}
       {!items.length && !v.works_unavailable && v.status === 'works' && <p>{t('emptyCloud')}</p>}
       {items.length > 0 && (
@@ -187,6 +187,11 @@ export function Works({ v, t }: { v: View; t: Translate }) {
                     {kind} <span aria-hidden="true">·</span>{' '}
                     {w.published ? t('publishedCloud') : t('draftCloud')}
                   </small>
+                  {onTask && w.task_id && w.available_actions.includes('continue_task') && (
+                    <button type="button" className="dly-text-link" disabled={busy} onClick={() => onTask(w.task_id!)}>
+                      {t('canRevise')} · {t('checkTask')}
+                    </button>
+                  )}
                 </div>
                 <div className="dly-work-actions">
                   {url ? (

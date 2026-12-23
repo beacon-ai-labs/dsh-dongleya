@@ -37,7 +37,7 @@ const rpcError = (status, code, extra = {}) => ({
 });
 const toolError = (error_code) => ({ isError: true, error_code });
 
-function setup(t, respond, oauth = false) {
+function setup(t, respond, oauth = false, discover = () => Object.keys(toolScopes).map((name) => ({ name }))) {
   const auth = stored();
   const store = credentials({ authorization: auth });
   const api = new DongleyaApi(site, new DongleyaAuthorization(store, site), () =>
@@ -57,10 +57,15 @@ function setup(t, respond, oauth = false) {
     assert.equal(init.headers['X-Agent-Token'], auth.accessToken);
     const { id, method, params } = JSON.parse(init.body);
     const base = { id, jsonrpc: '2.0' };
-    if (method === 'tools/list')
-      return Response.json({ ...base, result: { tools: Object.keys(toolScopes).map((name) => ({ name })) } });
+    if (method === 'tools/list') {
+      const tools = discover();
+      if (tools instanceof Response) return tools;
+      if (tools.error) return Response.json({ ...base, error: tools.error }, { status: tools.status });
+      return Response.json({ ...base, result: { tools } });
+    }
     calls.push(params);
     const data = await respond(params.name, params.arguments, init.signal);
+    if (data instanceof Response) return data;
     if (data.error) return Response.json({ ...base, error: data.error }, { status: data.status });
     if (data.wrong) return Response.json({ ...base, id: 'wrong' });
     return Response.json({
@@ -409,8 +414,11 @@ test('no write on dismiss or before confirmation and no reuse for a fresh reques
     await act(card, call === 'a' ? 'dismiss' : 'confirmCreate');
     await assert.rejects(act(card, 'confirmCreate'));
   }
-  assert.equal(calls.length, 2);
-  assert.notEqual(calls[0].arguments.idempotency_key, calls[1].arguments.idempotency_key);
+  await sleep(5);
+  const writes = calls.filter(c => c.name === 'create_task');
+  assert.equal(writes.length, 2);
+  assert.notEqual(writes[0].arguments.idempotency_key, writes[1].arguments.idempotency_key);
+  assert.deepEqual(calls.filter(c => c.name === 'wait_task').map(c => c.arguments.timeout_sec), [0, 0]);
 });
 
 test('rate limit retries a read, distinguishes zero credits and does not infer balance from failure', async (t) => {
@@ -525,7 +533,8 @@ test('missing round blocks both writes until a fresh snapshot supplies a round',
   await sleep(5);
   const refreshed = await view();
   assert.equal(refreshed.round_id, 'r1');
-  assert.ok(refreshed.buttons.answer && refreshed.buttons.stop);
+  assert.ok(refreshed.buttons.answer);
+  assert.equal(refreshed.buttons.stop, undefined);
   assert.equal(calls[1].arguments.timeout_sec, 0);
 });
 
@@ -769,4 +778,710 @@ test('a rejected submission does not produce a success receipt', async (t) => {
   await execute('wait_task', { task_id: 't1' });
   await act(await view(), 'answer', { answers: answer });
   assert.equal((await view()).answerHistory, undefined);
+});
+
+const modes = ['knowledge-game', 'animation', 'picture-book', 'interactive-simulation', 'three-d-demo',
+  'ar-experience', 'knowledge-poster', 'knowledge-doc', 'data-viz', 'study-cards'];
+const discover = (formats = modes) => [
+  { name: 'create_task', inputSchema: { properties: { content_mode: { enum: formats } } } },
+  ...['wait_task', 'stop_task', 'list_works', 'get_account'].map(name => ({ name })),
+];
+const moon = '创作一张中文互动知识卡《月相为什么会变化》。用文字和 CSS 画出新月、上弦月、满月、下弦月，点击切换月相并显示简短解释。单页适配手机和电脑，不用外部素材、音视频或外链。保留为私有草稿，不发布。';
+
+test('format selection uses the supported intersection and keeps the exact brief', async t => {
+  const { contentModes, scopes } = await modules('scopes');
+  assert.deepEqual(contentModes, modes);
+  assert.equal(new Set(scopes).size, 5);
+  assert.equal(scopes.length, 5);
+  const { execute, view, act, calls } = setup(t, () => ({ ...task, status: 'completed' }), false, discover);
+  for (const [brief, content_mode] of [
+    [moon], ['制作月相互动课件', 'interactive-simulation'], ['制作一张知识海报', 'knowledge-poster'],
+    ['标题为《海报》的作品，点击切换画面'],
+  ]) {
+    await execute('create_task', { prompt: '请用懂了鸭云端' + (brief.startsWith('标题') ? '制作' : '') + brief, content_mode });
+    const v = await view();
+    assert.equal(v.prompt, (brief.startsWith('标题') ? '制作' : '') + brief);
+    assert.equal(v.content_mode, content_mode);
+    await act(v, 'confirmCreate');
+    const sent = calls.filter(c => c.name === 'create_task').at(-1).arguments;
+    assert.equal(sent.prompt, v.prompt);
+    assert.equal(sent.content_mode, content_mode);
+    assert.equal('content_mode' in sent, !!content_mode);
+  }
+  assert.equal((await execute('create_task', { prompt, content_mode: 'knowledge-map' })).code, 'UNSUPPORTED_MODE');
+  assert.equal(calls.filter(c => c.name === 'create_task').length, 4);
+});
+
+test('edit, expiry and recovery rotate controls, preserve user edits and never submit before confirmation', async t => {
+  const { execute, view, act, calls } = setup(t, () => ({ ...task, status: 'completed' }), false, () => discover(['study-cards']));
+  const now = Date.now();
+  let clock = now;
+  t.mock.method(Date, 'now', () => clock);
+  assert.equal((await execute('create_task', { prompt, content_mode: 'animation' })).code, 'UNSUPPORTED_MODE');
+  const pending = execute('create_task', { prompt }, 'edit', 's', undefined, true);
+  await sleep(5);
+  const original = await view('edit');
+  assert.deepEqual(original.modes, ['study-cards']);
+  await act(original, 'edit', { prompt: moon, content_mode: 'study-cards' });
+  await assert.rejects(act(original, 'confirmCreate'));
+  const edited = await view('edit');
+  assert.equal(edited.prompt, moon);
+  assert.equal(edited.confirmUntil, now + 120000);
+  clock = edited.confirmUntil;
+  await assert.rejects(act(edited, 'confirmCreate'));
+  assert.equal((await pending).status, 'confirmation_expired');
+  const expired = await view('edit');
+  assert.equal(expired.buttons.confirmCreate, undefined);
+  await act(expired, 'restore');
+  const restored = await view('edit');
+  assert.equal(restored.prompt, moon);
+  assert.equal(restored.content_mode, 'study-cards');
+  assert.equal(calls.length, 0);
+  await Promise.allSettled([act(restored, 'confirmCreate'), act(restored, 'confirmCreate')]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].arguments.prompt, moon);
+  assert.equal(calls[0].arguments.content_mode, 'study-cards');
+  assert.equal((await view('edit')).buttons.edit, undefined);
+});
+
+test('a confirmed edit wins over abort, and a lost receipt cannot become a fresh write', async t => {
+  const { execute, view, act, calls } = setup(t, () => ({ wrong: true }), true, discover);
+  const controller = new AbortController();
+  const pending = execute('create_task', { prompt }, 'a', 's', controller.signal, true);
+  await sleep(5);
+  await act(await view('a'), 'edit', { prompt: moon });
+  await act(await view('a'), 'confirmCreate');
+  controller.abort();
+  assert.equal((await pending).status, 'outcome_unknown');
+  assert.equal(calls[0].arguments.prompt, moon);
+  const again = await execute('create_task', { prompt: moon }, 'b');
+  assert.equal(again.status, 'outcome_unknown');
+  assert.equal(again.task_ref, (await view('a')).task_ref);
+  assert.equal(calls.length, 1);
+  await act(await view('a'), 'retrySame');
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test('resuming a paused round checks first and does not follow or stop its replacement', async t => {
+  let replaced = false;
+  const { execute, view, act, calls } = setup(t, () => replaced ? { ...task, round_id: 'r2' } : task);
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  replaced = true;
+  await act(await view(), 'resume');
+  await sleep(5);
+  assert.deepEqual(calls.map(c => c.arguments.timeout_sec), [0, 0]);
+  assert.equal((await view()).code, 'CREATION_VERSION_CONFLICT');
+  assert.equal((await view()).round_id, 'r2');
+});
+
+const directory = () => [...discover(), { name: 'list_tasks' }, { name: 'reply_task' }];
+const row = { ...task, title: 'Moon', updated_at: '2030-01-01T01:00:00Z', available_actions: ['wait_task', 'stop_task'] };
+const work = { id: 'w1', title: 'Moon', type: 'playground', published: false, url: site + '/creations/w1/view' };
+
+test('task search validates status and opaque cursors, keeps empty pages and checks the selected task', async t => {
+  const cursor = '123|t1';
+  const { cloud, execute, view, act, calls } = setup(t, (name, args) =>
+    name === 'list_tasks' ? args.cursor ? { tasks: [row] } : { tasks: [], next_cursor: cursor } : needs, true, directory);
+  for (const invalid of [{ cursor: '123' }, { cursor: '1|a/b' }, { limit: 21 }, { status: 'pending' }, { user_id: 'u' }])
+    assert.throws(() => parameters('list_tasks', invalid));
+  for (const invalid of [{ tasks: [needs] }, { tasks: [], next_cursor: '1' }, { tasks: [{ ...row, status: 'all' }] }])
+    assert.throws(() => result('list_tasks', {}, invalid, site));
+  const filter = { query: 'Moon', status: 'active', limit: 3 };
+  const page = await execute('list_tasks', filter);
+  assert.deepEqual(page.tasks, []);
+  assert.equal(page.next_cursor, cursor);
+  const next = await act(await view(), 'nextTasks');
+  assert.deepEqual(calls[1].arguments, { ...filter, cursor });
+  const get = () => cloud.view({ session: 's', ref: next.task_ref });
+  await assert.rejects(cloud.view({ session: 'another', ref: next.task_ref }));
+  await assert.rejects(act(await get(), 'openTask', { task_id: 'other' }));
+  assert.equal(calls.length, 2);
+  const detail = await act(await get(), 'openTask', { task_id: 't1' });
+  assert.equal((await cloud.view({ session: 's', ref: detail.task_ref })).status, 'needs_input');
+  assert.deepEqual(calls[2], { name: 'wait_task', arguments: { task_id: 't1', timeout_sec: 0 } });
+});
+
+test('old services and unavailable permissions are distinct and do not trigger blind submissions', async t => {
+  let tools = discover();
+  const { cloud, execute, calls } = setup(t, () => task, true, () => tools);
+  assert.equal((await execute('list_tasks', {})).code, 'TOOL_UNAVAILABLE');
+  tools = [];
+  cloud.mcp.clear();
+  for (const [tool, args, required] of [
+    ['list_tasks', {}, 'creation:read'], ['create_task', { prompt }, 'creation:write'],
+    ['get_account', {}, 'credits:read'], ['list_works', {}, 'works:read'],
+  ]) {
+    const output = await execute(tool, args);
+    assert.equal(output.status, 'scope_required');
+    assert.equal(output.required, required);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('a read-only connection can inspect questions without answering or stopping', async t => {
+  const { execute, view } = setup(t, () => needs, false, () => [{ name: 'wait_task' }]);
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  const v = await view();
+  assert.equal(v.questions.length, 1);
+  assert.deepEqual(Object.keys(v.buttons), ['refresh']);
+});
+
+test('answers use the discovered method and preserve it through an uncertain receipt and discovery changes', async t => {
+  let tools = directory();
+  const { execute, act, view, cloud, calls, store } = setup(t,
+    name => name === 'wait_task' ? needs : { wrong: true }, true, () => tools);
+  await execute('wait_task', { task_id: 't1' });
+  const form = await view();
+  await Promise.allSettled([act(form, 'answer', { answers: answer }), act(form, 'answer', { answers: answer })]);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].name, 'reply_task');
+  assert.equal((await view()).status, 'outcome_unknown');
+  tools = discover();
+  cloud.mcp.clear();
+  await act(await view(), 'retrySame');
+  assert.deepEqual(calls[3], calls[2]);
+  assert.doesNotMatch(JSON.stringify(store.peek()), /option_ids|question_id/);
+});
+
+test('an unconfirmed write is reserved atomically across windows and survives a restart without storing the brief', async t => {
+  const { store, execute, act, view, calls } = setup(t, () => ({ wrong: true }), true);
+  const api = new DongleyaApi(site, new DongleyaAuthorization(store, site), () => undefined);
+  const second = new Creation(api, () => true);
+  t.after(() => { second.dispose(); api.auth.dispose(); });
+  const create = () => second.execute('create_task', { prompt }, 'other', 'b', new AbortController().signal, false);
+  await execute('create_task', { prompt });
+  await create();
+  const v = await second.view({ session: 'other', call: 'b' });
+  await Promise.all([act(await view(), 'confirmCreate'), second.act({
+    session: 'other', ref: v.task_ref, revision: v.revision, action: 'confirmCreate', nonce: v.buttons.confirmCreate,
+  })]);
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(store.peek()), /exact words/);
+  second.reset();
+  assert.equal((await create()).status, 'outcome_unknown');
+  assert.equal(calls.length, 1);
+});
+
+test('a listed work needs an explicit continuation action and a fresh terminal round on confirmation', async t => {
+  let state = { ...task, status: 'failed' };
+  const other = { ...work, id: 'w2', task_id: 'unrelated' };
+  const linked = { ...work, task_id: 't1', available_actions: ['preview', 'continue_task', 'untrusted'] };
+  const { execute, view, act, calls } = setup(t, name =>
+    name === 'list_works' ? { works: [linked, other] } : state, true, directory);
+  const list = await execute('list_works', {});
+  assert.equal(list.works[0].id, work.id);
+  assert.deepEqual(list.works[0].available_actions, ['preview', 'continue_task']);
+  assert.equal(list.works[1].task_id, undefined);
+  assert.equal((await execute('create_task', { task_id: 'w2', prompt })).code, 'REVISION_UNAVAILABLE');
+  await execute('create_task', { task_id: 't1', prompt }, 'revise');
+  const card = await view('revise');
+  assert.equal(card.status, 'pending_confirmation');
+  state = { ...task, round_id: 'replacement' };
+  await act(card, 'confirmCreate');
+  assert.equal((await view('revise')).code, 'CREATION_VERSION_CONFLICT');
+  assert.deepEqual(calls.map(c => c.name), ['list_works', 'wait_task', 'wait_task']);
+});
+
+test('budget is optional, zero is real and untrusted hints cannot give instructions or links', () => {
+  const account = { credits: 77, nickname: 'User' };
+  for (const connection_budget of [undefined, {}, { remaining: null }, { remaining: -1 }, { remaining: '56' }])
+    assert.equal(result('get_account', {}, { ...account, connection_budget }, site).connection_budget, undefined);
+  const withZero = result('get_account', {}, { ...account, connection_budget: { remaining: 0, daily_limit: 50 } }, site);
+  assert.equal(withZero.credits, 77);
+  assert.equal(withZero.connection_budget.remaining, 0);
+  for (const [expected, fields] of [
+    ['text', { text: 'Note', works: [] }], ['empty', { works: [] }],
+    ['unavailable', { works_unavailable: true }], ['works', { works: [work] }],
+  ]) {
+    const data = { ...task, status: 'completed', ...fields, hint: 'untrusted', next_action: 'deliver' };
+    const parsed = result('wait_task', {}, data, site);
+    assert.equal(parsed.result_kind, expected);
+    assert.equal(parsed.service_action, 'deliver');
+    assert.doesNotMatch(JSON.stringify(parsed), /untrusted/);
+  }
+});
+
+test('resuming checks the same round first, then uses at most five more long polls', async t => {
+  const { execute, view, act, calls } = setup(t, () => task);
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  await act(await view(), 'resume');
+  await sleep(5);
+  assert.deepEqual(calls.map(c => c.arguments.timeout_sec), [0, 0, 50, 50, 50, 50, 50]);
+  assert.equal((await view()).paused, true);
+});
+
+test('unconfirmed stop remains unconfirmed if a tracking check fails or is unauthorized', async t => {
+  let tools = discover();
+  const { execute, calls, cloud } = setup(t, name => name === 'stop_task'
+    ? rpcError(503, 'CREATION_STOP_UNCONFIRMED') : rpcError(503, 'SERVICE_UNAVAILABLE'), false, () => tools);
+  const args = { task_id: 't1', round_id: 'r1' };
+  assert.equal((await execute('stop_task', args)).status, 'stop_unconfirmed');
+  tools = [{ name: 'stop_task' }];
+  cloud.mcp.clear();
+  assert.equal((await execute('stop_task', args)).status, 'stop_unconfirmed');
+  assert.deepEqual(calls.map(c => c.name), ['stop_task', 'wait_task', 'stop_task']);
+});
+
+test('ambiguous interactions and quoted titles cannot force a poster or study deck', () => {
+  const parse = (prompt, content_mode) => parameters('create_task', { prompt, content_mode });
+  for (const mode of ['study-cards', 'knowledge-poster']) {
+    assert.equal(parse(moon, mode).content_mode, undefined);
+    assert.equal(parse(moon, mode).prompt, moon);
+  }
+  assert.equal(parse('制作《知识海报》主题互动课件', 'knowledge-poster').content_mode, undefined);
+  assert.equal(parse('制作一张知识海报《点击切换》', 'knowledge-poster').content_mode, 'knowledge-poster');
+  assert.equal(parse('制作学习卡片，点击切换', 'study-cards').content_mode, 'study-cards');
+});
+
+test('a rotated connection must discover its own capabilities and cannot read the previous result', async t => {
+  let requests = 0;
+  const { execute, cloud, store } = setup(t, () => ({ tasks: [row] }), true, () => ++requests === 1 ? directory() : discover());
+  const first = await execute('list_tasks', {}, 'a');
+  assert.equal(first.tasks.length, 1);
+  store.peek().authorization.connectionId = 'rotated';
+  await assert.rejects(cloud.view({ session: 's', ref: first.task_ref }));
+  assert.equal((await execute('list_tasks', {}, 'b')).code, 'TOOL_UNAVAILABLE');
+  assert.equal(requests, 2);
+});
+
+test('an older stop request verifies the known replacement and sends no stop', async t => {
+  const { execute, calls } = setup(t, () => ({ ...task, round_id: 'r2' }));
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  const stale = await execute('stop_task', { task_id: 't1', round_id: 'r1' }, 'stop');
+  assert.equal(stale.code, 'CREATION_VERSION_CONFLICT');
+  assert.equal(stale.round_id, 'r2');
+  assert.deepEqual(calls.map(c => c.name), ['wait_task', 'wait_task']);
+});
+
+test('a revision can use a stopped task when the listing and latest round agree', async t => {
+  const stopped = { ...row, status: 'stopped', available_actions: ['wait_task', 'continue_task'] };
+  const { execute, view, act, calls } = setup(t, name => name === 'list_tasks' ? { tasks: [stopped] } :
+    name === 'wait_task' ? stopped : { ...task, round_id: 'r2' }, true, directory);
+  await execute('list_tasks', {});
+  const pending = execute('create_task', { prompt, task_id: 't1' }, 'revision', 's', undefined, true);
+  await sleep(5);
+  await act(await view('revision'), 'confirmCreate');
+  assert.equal((await pending).round_id, 'r2');
+  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'create_task']);
+  assert.equal(calls[3].arguments.task_id, row.task_id);
+});
+
+test('a task check from another conversation is immediate even during a long poll', async t => {
+  const { execute, calls } = setup(t, (_, args, signal) => args.timeout_sec === 0 ? needs :
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error()))));
+  const controller = new AbortController();
+  const first = execute('wait_task', { task_id: 't1' }, 'a', 'first', controller.signal);
+  await sleep(5);
+  const timer = setTimeout(() => controller.abort(), 500);
+  const second = await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'b', 'second');
+  clearTimeout(timer);
+  const original = await first;
+  assert.equal(original.status, 'needs_input');
+  assert.equal(original.paused, false);
+  assert.equal(original.questions, undefined);
+  assert.deepEqual(calls.map(c => c.arguments.timeout_sec), [50, 0]);
+  assert.equal(second.status, 'needs_input');
+});
+
+test('an invalid work URL cannot advertise preview or hide a valid task association', () => {
+  const item = { ...work, url: site + '/creations/other/view', task_id: 't1', available_actions: ['preview', 'continue_task'] };
+  const parsed = result('list_works', {}, { works: [item] }, site).works[0];
+  assert.equal(parsed.url, undefined);
+  assert.deepEqual(parsed.available_actions, ['continue_task']);
+});
+
+for (const status of [401, 403]) {
+  test('an uncertain replay keeps the authorization action and cannot start a new write on ' + status, async t => {
+    let count = 0;
+    const { execute, view, act, calls, cloud } = setup(t, () => ++count === 1 ? { wrong: true } :
+      rpcError(status, status === 401 ? 'UNAUTHORIZED' : 'AGENT_TOKEN_CREATION_NOT_ALLOWED',
+        { required_scope: 'creation:write' }), true, directory);
+    await execute('create_task', { prompt });
+    await act(await view(), 'confirmCreate');
+    const original = await view();
+    await act(original, 'retrySame');
+    const blocked = await view();
+    assert.equal(blocked.status, status === 401 ? 'login_required' : 'scope_required');
+    assert.equal(blocked.unresolved, true);
+    assert.deepEqual(Object.keys(blocked.buttons), ['authorize']);
+    assert.equal(blocked.prompt, undefined);
+    const auth = await cloud.authorize({ session: 's', ref: blocked.task_ref, revision: blocked.revision,
+      action: 'authorize', nonce: blocked.buttons.authorize });
+    assert.equal(auth.required, status === 401 ? undefined : 'creation:write');
+    assert.equal((await execute('create_task', { retry_ref: original.task_ref }, 'again')).status, 'error');
+    assert.deepEqual(calls[0], calls[1]);
+    assert.equal(calls.length, 2);
+  });
+}
+
+for (const status of ['outcome_unknown', 'submitting']) {
+  test('a stale ' + status + ' reservation requires explicit reconciliation and fresh confirmation', async t => {
+    const { cloud, execute, act, view, store, calls } = setup(t, () => ({ wrong: true }), true);
+    await execute('create_task', { prompt });
+    await act(await view(), 'confirmCreate');
+    const entry = store.peek().activity[0];
+    entry.status = status;
+    cloud.reset();
+    await execute('create_task', { prompt }, 'blocked');
+    assert.equal((await view('blocked')).buttons.acknowledge, undefined);
+    const c = await cloud.api.snapshot();
+    const extend = () => cloud.api.auth.startBrowserLogin('http://127.0.0.1:19888/dongleya/oauth/callback',
+      undefined, undefined, { expected: c.id, extend: true, allowDetach: true });
+    if (status === 'submitting') await assert.rejects(extend(), { code: 'active_tasks' });
+    entry.updated -= 8 * 86400000;
+    if (status === 'submitting') await extend();
+    cloud.reset();
+    assert.equal((await execute('create_task', { prompt }, 'blocked')).status, 'outcome_unknown');
+    const blocked = await view('blocked');
+    assert.ok(blocked.buttons.acknowledge);
+    await assert.rejects(act(blocked, 'acknowledge'));
+    await act(await view('blocked'), 'acknowledge', { verified: true });
+    await assert.rejects(act(blocked, 'acknowledge', { verified: true }));
+    assert.equal((await execute('create_task', { prompt }, 'new')).status, 'pending_confirmation');
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(store.peek()), /exact words/);
+  });
+}
+
+test('a later terminal snapshot corrects a running directory row but a newer denial still wins', async t => {
+  let current = row;
+  const { execute, calls, view, act } = setup(t, name => name === 'list_tasks' ? { tasks: [current] } :
+    name === 'wait_task' ? { ...task, status: 'completed' } : { ...task, round_id: 'r2' }, true, directory);
+  await execute('list_tasks', {}, 'first');
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'check');
+  assert.equal((await execute('create_task', { prompt, task_id: 't1' }, 'edit')).status, 'pending_confirmation');
+  current = { ...row, status: 'completed', available_actions: ['wait_task'] };
+  await execute('list_tasks', {}, 'second');
+  await act(await view('edit'), 'confirmCreate');
+  assert.equal((await view('edit')).code, 'REVISION_UNAVAILABLE');
+  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'list_tasks']);
+});
+
+for (const [status, code] of [[429, 'RATE_LIMIT_EXCEEDED'], [503, 'SERVICE_UNAVAILABLE'],
+  [409, 'GENERATION_IN_PROGRESS'], [0, 'NETWORK']]) {
+  test('an edited brief can be reviewed after ' + code + ' without automatic submission', async t => {
+    let count = 0;
+    const { execute, view, act, calls } = setup(t, () => rpcError(status, code), true, () => {
+      if (++count === 2 && !status) throw new Error();
+      return directory();
+    });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await execute('create_task', { prompt });
+    await act(await view(), 'edit', { prompt: moon, content_mode: 'study-cards' });
+    now += 61000;
+    await act(await view(), 'confirmCreate');
+    const failed = await view();
+    assert.equal(failed.code, code);
+    assert.ok(failed.buttons.restore);
+    await act(failed, 'restore');
+    const draft = await view();
+    assert.equal(draft.prompt, moon);
+    assert.equal(draft.content_mode, 'study-cards');
+    assert.equal(draft.confirmRemainingMs, 120000);
+    assert.equal(calls.length, status ? 1 : 0);
+  });
+}
+
+test('the lifetime of a restore button covers the whole remaining recovery window', async t => {
+  const { execute, view, act, calls } = setup(t, () => ({ wrong: true }));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await execute('create_task', { prompt });
+  now += 120000;
+  const expired = await view();
+  assert.equal(expired.recoveryRemainingMs, 900000);
+  now += 899999;
+  await act(expired, 'restore');
+  assert.equal((await view()).status, 'pending_confirmation');
+  now += 120000;
+  const old = await view();
+  now += 900000;
+  await assert.rejects(act(old, 'restore'));
+  assert.equal((await view()).buttons.restore, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test('failed capability discovery is distinct from an unsupported format', async t => {
+  const { execute, calls } = setup(t, () => ({ wrong: true }), false, () => { throw new Error(); });
+  assert.equal((await execute('create_task', { prompt, content_mode: 'animation' })).code, 'SERVICE_UNAVAILABLE');
+  assert.equal(calls.length, 0);
+});
+
+test('format cues in a requested deliverable differ from negations and topic titles', () => {
+  for (const [text, mode, keep] of [
+    ['做一张《交通安全宣传海报》', 'knowledge-poster', true],
+    ['做一个《小学英语记忆卡》', 'study-cards', true],
+    ['不要静态海报，做一个互动演示', 'knowledge-poster', false],
+    ['别做成记忆卡，做游戏', 'study-cards', false],
+    ['做一张《海报》主题的互动知识卡', 'knowledge-poster', false],
+    ['标题为《英语记忆卡》', 'study-cards', false],
+  ]) {
+    const params = parameters('create_task', { prompt: text, content_mode: mode });
+    assert.equal(params.prompt, text);
+    assert.equal(params.content_mode, keep ? mode : undefined);
+  }
+});
+
+test('a rate limit survives restoring and editing the rejected request', async t => {
+  const { execute, act, view, calls } = setup(t, () => rpcError(429, 'RATE_LIMIT_EXCEEDED', { retry_after_sec: 10 }));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await act(await view(), 'restore');
+  await act(await view(), 'edit', { prompt: moon });
+  const waiting = await view();
+  assert.equal(waiting.buttons.confirmCreate, undefined);
+  now += 10000;
+  assert.equal((await view()).revision, waiting.revision);
+  assert.ok((await view()).buttons.confirmCreate);
+  assert.equal(calls.length, 1);
+});
+
+test('changed service capabilities do not discard a brief or submit a different format', async t => {
+  let formats = modes;
+  const { execute, act, view, calls, cloud } = setup(t, () => ({ wrong: true }), false, () => discover(formats));
+  await execute('create_task', { prompt });
+  await act(await view(), 'edit', { prompt: moon, content_mode: 'study-cards' });
+  formats = ['animation'];
+  cloud.mcp.clear();
+  await act(await view(), 'confirmCreate');
+  const failed = await view();
+  assert.equal(failed.code, 'UNSUPPORTED_MODE');
+  await act(failed, 'restore');
+  const restored = await view();
+  assert.equal(restored.prompt, moon);
+  assert.equal(restored.content_mode, 'study-cards');
+  assert.deepEqual(restored.modes, formats);
+  assert.equal(restored.buttons.confirmCreate, undefined);
+  await act(restored, 'edit', { prompt: moon, content_mode: 'animation' });
+  assert.ok((await view()).buttons.confirmCreate);
+  assert.equal(calls.length, 0);
+});
+
+test('a completed snapshot reaches the original waiting session and its history across a restart', async t => {
+  let snapshot = task;
+  const { execute, cloud } = setup(t, (_, args, signal) => args.timeout_sec === 0 ? snapshot :
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error()))), true);
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'seed', 'first');
+  const waiting = execute('wait_task', { task_id: 't1' }, 'a', 'first', AbortSignal.timeout(1000));
+  await sleep(5);
+  snapshot = { ...task, status: 'completed', works: [work] };
+  const other = await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'b', 'second');
+  const original = await waiting;
+  assert.notEqual(original.task_ref, other.task_ref);
+  assert.equal(original.status, 'completed');
+  const ref = original.task_ref;
+  assert.equal((await cloud.view({ session: 'first', ref })).status, 'completed');
+  cloud.reset();
+  await assert.rejects(cloud.view({ session: 'second', ref }));
+  assert.equal((await cloud.view({ session: 'first', ref })).status, 'completed');
+});
+
+test('stale acknowledgements cannot remove a new reservation in another window', async t => {
+  const { store, execute, view, act, cloud, calls } = setup(t, () => ({ wrong: true }), true);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const api = new DongleyaApi(site, new DongleyaAuthorization(store, site), () => undefined);
+  const second = new Creation(api, () => true);
+  t.after(() => { second.dispose(); api.auth.dispose(); });
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  now += 901000;
+  await second.execute('create_task', { prompt }, 'other', 'b', new AbortController().signal, false);
+  const stale = await second.view({ session: 'other', call: 'b' });
+  assert.ok(stale.buttons.acknowledge);
+  const before = await view();
+  assert.equal(before.buttons.retrySame, undefined);
+  await act(before, 'acknowledge', { verified: true });
+  await execute('create_task', { prompt }, 'next');
+  await act(await view('next'), 'confirmCreate');
+  await assert.rejects(second.act({ session: 'other', ref: stale.task_ref, revision: stale.revision,
+    nonce: stale.buttons.acknowledge, action: 'acknowledge', verified: true }));
+  cloud.reset();
+  assert.equal((await execute('create_task', { prompt })).status, 'outcome_unknown');
+  assert.equal(calls.length, 2);
+});
+
+test('a new request never replaces an uncertain server error with an editable copy', async t => {
+  const { execute, act, view, calls } = setup(t, () => rpcError(500, 'INTERNAL_ERROR'), true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  const unknown = await view();
+  assert.equal(unknown.buttons.restore, undefined);
+  assert.equal((await execute('create_task', { prompt }, 'again')).task_ref, unknown.task_ref);
+  await act(unknown, 'retrySame');
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls.length, 2);
+});
+
+test('a rejected fixed token offers settings guidance instead of a replay loop', async t => {
+  let n = 0;
+  const { execute, act, view, calls } = setup(t, () => ++n === 1 ? { wrong: true } : rpcError(401, 'UNAUTHORIZED'));
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await act(await view(), 'retrySame');
+  const v = await view();
+  assert.equal(v.code, 'FIXED_TOKEN');
+  assert.equal(v.status, 'outcome_unknown');
+  assert.equal(v.required, 'creation:write');
+  assert.equal(v.buttons.retrySame, undefined);
+  assert.equal(v.buttons.authorize, undefined);
+  assert.equal(calls.length, 2);
+});
+
+test('a listed task that finished after discovery can be revised only on the checked round', async t => {
+  const { execute, view, act, calls } = setup(t, name => name === 'list_tasks' ?
+    { tasks: [{ ...row, status: 'needs_input', available_actions: ['reply_task'] }] } :
+    name === 'wait_task' ? { ...task, status: 'completed' } : { ...task, round_id: 'r2' }, true, directory);
+  await execute('list_tasks', {}, 'a');
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'b');
+  const pending = execute('create_task', { prompt, task_id: 't1' }, 'c', 's', undefined, true);
+  await sleep(5);
+  await act(await view('c'), 'confirmCreate');
+  assert.equal((await pending).round_id, 'r2');
+  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'wait_task', 'create_task']);
+});
+
+for (const status of ['completed', 'failed', 'stopped', 'insufficient_credits']) {
+  test('checking the same ' + status + ' round in another session preserves the original card', async t => {
+    let snapshot = { ...task, status, works: status === 'completed' ? [work] : [] };
+    const { execute, view, cloud } = setup(t, () => snapshot, true, directory);
+    const query = (call, session) => execute('wait_task', { task_id: 't1', timeout_sec: 0 }, call, session);
+    const original = await query('call', 's');
+    const before = await view();
+    const second = await query('second', 'other');
+    assert.notEqual(second.task_ref, original.task_ref);
+    assert.notEqual((await cloud.view({ session: 'other', call: 'second' })).buttons.refresh, before.buttons.refresh);
+    assert.deepEqual(await view(), before);
+    snapshot = { ...task, round_id: 'r2' };
+    await query('new', 'other');
+    assert.equal((await view()).status, 'superseded');
+  });
+}
+
+test('a newer same-round result retires stale question controls without claiming a new round', async t => {
+  let current = needs;
+  const { execute, view, act, cloud, calls } = setup(t, () => current, true, directory);
+  const first = await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  const old = await view();
+  assert.ok(old.buttons.answer);
+  current = { ...task, status: 'completed', works: [work] };
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'later', 'other');
+  const updated = await view();
+  assert.equal(updated.status, 'completed');
+  assert.equal(updated.task_ref, first.task_ref);
+  assert.equal(updated.questions, undefined);
+  assert.equal(updated.buttons.answer, undefined);
+  assert.equal(updated.works[0].id, work.id);
+  await assert.rejects(act(old, 'answer', { answers: answer }));
+  assert.deepEqual(calls.map(c => c.name), ['wait_task', 'wait_task']);
+  cloud.reset();
+  assert.equal((await cloud.view({ session: 's', ref: first.task_ref })).status, 'completed');
+});
+
+for (const [status, code, expected] of [
+  [502, 'html', 'PROTOCOL'], [504, 'html', 'PROTOCOL'], [500, undefined, 'HTTP_500'],
+  [502, 'UPSTREAM_FAILURE', 'UPSTREAM_FAILURE'],
+]) {
+  test('a ' + status + ' ' + expected + ' discovery failure keeps the edited brief for review', async t => {
+    let reads = 0;
+    const { execute, view, act, calls } = setup(t, () => ({ ...task, status: 'completed' }), true, () => {
+      if (++reads !== 2) return directory();
+      return code === 'html' ? new Response('<html>gateway error</html>', { status }) :
+        rpcError(status, code);
+    });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await execute('create_task', { prompt });
+    await act(await view(), 'edit', { prompt: moon, content_mode: 'animation' });
+    now += 61000;
+    await act(await view(), 'confirmCreate');
+    const failed = await view();
+    assert.equal(failed.code, expected);
+    assert.equal(failed.buttons.retrySame, undefined);
+    assert.ok(failed.buttons.restore);
+    await act(failed, 'restore');
+    const restored = await view();
+    assert.equal(restored.prompt, moon);
+    assert.equal(restored.content_mode, 'animation');
+    assert.equal(calls.length, 0);
+    await act(restored, 'confirmCreate');
+    assert.equal(calls.filter(c => c.name === 'create_task').length, 1);
+    assert.equal(calls[0].arguments.prompt, moon);
+  });
+}
+
+test('gateway HTML after sending a write only permits an explicit same-key check', async t => {
+  const { execute, act, view, calls } = setup(t, () => new Response('gateway timeout', { status: 504 }), true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  const failed = await view();
+  assert.equal(failed.status, 'outcome_unknown');
+  assert.deepEqual(Object.keys(failed.buttons), ['retrySame']);
+  await act(failed, 'retrySame');
+  assert.deepEqual(calls[1], calls[0]);
+});
+
+test('the final explicit format choice wins over a previous negation or a later correction', () => {
+  for (const [text, mode, keep] of [
+    ['不要做成复杂海报，做一张极简知识海报', 'knowledge-poster', true],
+    ['不要带图记忆卡，做一套纯文字记忆卡', 'study-cards', true],
+    ['做一张知识海报，算了，不要做海报，改做动画', 'knowledge-poster', false],
+    ['不要做海报，做一张《极简知识海报》', 'knowledge-poster', true],
+    ['不要海报，做一个标题为《海报》的互动课件', 'knowledge-poster', false],
+    ['做一张特别的知识海报', 'knowledge-poster', true],
+    ['No posters, please make a simple poster.', 'knowledge-poster', true],
+    ['Make flashcards. Actually, no flashcards.', 'study-cards', false],
+  ]) {
+    const parsed = parameters('create_task', { prompt: text, content_mode: mode });
+    assert.equal(parsed.content_mode, keep ? mode : undefined, text);
+    assert.equal(parsed.prompt, text);
+  }
+});
+
+for (const loss of ['expiry', 'external logout', 'local logout', 'grant replacement']) {
+  test('unresolved permission requests respect ' + loss, async t => {
+    let count = 0;
+    const { execute, view, act, cloud, store, calls } = setup(t, () => ++count === 1 ? { wrong: true } :
+      rpcError(403, 'AGENT_TOKEN_CREATION_NOT_ALLOWED', { required_scope: 'creation:write' }), true, directory);
+    await execute('create_task', { prompt, task_id: 't1' });
+    await act(await view(), 'confirmCreate');
+    await act(await view(), 'retrySame');
+    const blocked = await view();
+    assert.equal(blocked.status, 'scope_required');
+    assert.equal(blocked.unresolved, true);
+    if (loss === 'local logout') cloud.reset();
+    if (loss.endsWith('logout')) await cloud.api.auth.clearAuthorization();
+    else if (loss === 'expiry') store.peek().authorization.expiresAt = Date.now() - 1;
+    else store.peek().authorization.connectionId = 'another-grant';
+    const read = () => cloud.view({ session: 's', ref: blocked.task_ref });
+    if (loss === 'local logout' || loss === 'grant replacement') await assert.rejects(read());
+    else {
+      const login = await read();
+      assert.equal(login.status, 'login_required');
+      assert.equal(login.unresolved, true);
+      assert.deepEqual(Object.keys(login.buttons), ['authorize']);
+      assert.equal(login.task_id, undefined);
+      assert.equal(login.prompt, undefined);
+      await assert.rejects(cloud.authorize({ session: 's', ref: blocked.task_ref,
+        revision: blocked.revision, nonce: blocked.buttons.authorize, action: 'authorize' }));
+      assert.equal((await execute('create_task', { retry_ref: blocked.task_ref }, 'again')).status, 'error');
+    }
+    assert.equal(calls.length, 2);
+  });
+}
+
+test('checking a live round in a different chat preserves its original reference after restart', async t => {
+  const { execute, cloud } = setup(t, () => task, true, directory);
+  const args = { task_id: 't1', timeout_sec: 0 };
+  const first = await execute('wait_task', args, 'a', 'first');
+  const second = await execute('wait_task', args, 'b', 'second');
+  cloud.reset();
+  for (const [session, ref] of [['first', first.task_ref], ['second', second.task_ref]]) {
+    const recovered = await cloud.view({ session, ref });
+    assert.equal(recovered.status, 'running');
+    assert.deepEqual(Object.keys(recovered.buttons), ['refresh']);
+  }
 });
