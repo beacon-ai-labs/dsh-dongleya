@@ -2,7 +2,7 @@
 
 中文 | [English](README.en.md)
 
-[懂了鸭](https://dongleya.qq.com) 官方 **DeepSeek Harness（DSH）** 插件。在对话里制作互动课件、3D 演示、知识小游戏和绘本。默认在本地生成 HTML，也可以把现有作品上传预览，或直接交给懂了鸭云端创作。
+[懂了鸭](https://dongleya.qq.com)团队为 **DeepSeek Harness（DSH）** 提供的互动创作插件。本地制作互动课件、3D 演示、知识小游戏和绘本无需登录懂了鸭。连接账号后，可上传现有 HTML 草稿到浏览器预览，也可选择云端创作。DSH 的模型使用费用另计。
 
 [安装插件](#安装方式) · [云端创作指南](#云端创作指南) · [作品效果精选](#作品效果精选) · [工具列表](#工具列表)
 
@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | 本地制作 | 帮我按懂了鸭规范做一个分数互动课件。拖动滑块改变分母，观察圆形如何等分。 | 无需登录懂了鸭 |
 | 上传已有 HTML | 检查当前目录的 `index.html`，上传到懂了鸭保存为草稿，给我预览链接。 | 连接账号即可 |
-| 云端生成（v0.2.0 起） | 请用懂了鸭云端制作一份分数互动课件。点击扇形给它上色，实时显示涂色部分占几分之几。 | 创建与续改。建议同时勾选查询进度和结果 |
+| 云端生成（v0.2.0 起） | 请用懂了鸭云端制作一份分数互动课件。点击扇形给它上色，实时显示涂色部分占几分之几。 | 云端创作 |
 
 **云端生成、续改和提交追问答案都可能从当前连接的懂了鸭账号扣除创作积分。** 连接账号后仍需确认生成。作品保存为私有草稿，由你在懂了鸭网站决定是否发布。
 
@@ -25,7 +25,7 @@
 <p align="center">
   <a href="https://dongleya.qq.com/community/items/plaza_mxn30j0r_y4dj" title="飞鲸小镇 · 3D 演示"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/3d-whale-town.webp" width="48.2%" alt="飞鲸小镇 · 3D 演示"></a>
   <a href="https://dongleya.qq.com/community/items/plaza_mxn5vrm3_6l9v" title="机械山谷 · 物理观察 · 3D 演示"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/3d-mechanical-valley.webp" width="48.2%" alt="机械山谷 · 物理观察 · 3D 演示"></a><br>
-  <a href="https://dongleya.qq.com/community/items/plaza_mxidid4y_kd3i" title="一只猫的自然史 · 观察站 · 动态课件"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/courseware-cat-science.webp" width="48.2%" alt="一只猫的自然史 · 观察站 · 动态课件"></a>
+  <a href="https://dongleya.qq.com/community/items/plaza_mxidid4y_kd3i" title="一只猫的自然史 · 观察站 · 交互模拟"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/courseware-cat-science.webp" width="48.2%" alt="一只猫的自然史 · 观察站 · 交互模拟"></a>
   <a href="https://dongleya.qq.com/community/items/plaza_mxhleo63_gq6t" title="酸碱滴定实验台 · 一元强弱酸滴定三组对照 AR · 科学实验"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/courseware-acid-base-ar.webp" width="48.2%" alt="酸碱滴定实验台 · 科学实验"></a><br>
   <a href="https://dongleya.qq.com/community/items/plaza_mxhetx1b_11vf" title="信我，桥能过 · 知识小游戏"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/game-bridge-challenge.webp" width="48.2%" alt="信我，桥能过 · 知识小游戏"></a>
   <a href="https://dongleya.qq.com/community/items/plaza_mxg4r75v_sz3n" title="我自己 · 互动绘本"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/book-myself.webp" width="48.2%" alt="我自己 · 互动绘本"></a>
@@ -77,18 +77,24 @@ https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
 首次使用时，点击对话卡片或插件设置中的「去懂了鸭登录并授权」。在网页上核对账号和预算，**一次勾选所需权限**，确认后回到 DSH。
 
 - 只上传本地作品时，可以不勾选任何附加权限。
-- 想在 DSH 里生成并收到作品卡片，勾选「创建与续改」和「查询进度和结果」。只授权创建时，需到网页跟踪任务。
-- 还可以按需勾选「停止指定轮次」「查询作品」「查询积分」。例如，授权后可以问「帮我查一下懂了鸭还剩多少创作积分」。
+- 选择「云端创作」可发起任务、查看进度和停止生成。若网页分项展示，按需勾选创建、查询和停止。旧授权不会自动增加权限，仅有创建权限时请到网页跟踪任务。
+- 「作品库」和「账号与积分」可单独选择。查余额不会授权消费。
+
+采用分组授权的站点首次启用云端创作时，每日预算默认为 50 积分，已有设置沿用原值。请以网页显示为准，在「个人令牌」中调整。应用或账号共享预算用完会暂停新建和续改，在途任务和待回答任务可继续，实际消耗可能超出预算。用量每天北京时间零点重置。
 
 以后需要更多权限时，在插件设置点「补充权限」，保留已有勾选并至少新增一项。更换授权后无法接管旧授权的任务，请先处理进行中的任务。使用固定令牌时，请在插件配置中更新令牌。你可以随时[管理授权和预算](https://dongleya.qq.com/tokens)。
 
 ### 从确认需求到打开作品
 
-1. **核对需求。** 「请用懂了鸭云端」用于选择工具。确认卡会展示准备发送的创作需求。检查内容、作品形式和自定义站点，确认无误后点「确认并生成」。在 DSH 对话中，等待确认超过 2 分钟会自动取消，需求尚未提交。
+1. **核对需求。** 「请用懂了鸭云端」用于选择工具。「交互模拟」也可称为互动课件或动态课件。未指定形式时，确认卡显示「自动选择」。点「编辑需求和形式」修改后，选择「保存并核对」，检查正文、形式、站点和积分提示，再点「确认并生成」。确认倒计时为两分钟。超时不会提交，在原连接和插件仍运行时可在 15 分钟内点「恢复确认」找回已保存内容。
 2. **查看进度。** 如果云端需要补充信息，在卡片上选择或填写答案，点「提交并继续」。生成期间点「更多」可以到网页查看任务，或在支持侧栏的 DSH 中打开创作侧栏。
 3. **打开作品。** 生成完成后，点作品卡片上的「打开作品」，在浏览器中使用同一账号查看、编辑或发布。侧栏可切换「本次创作」和「我的作品」并搜索作品。打开侧栏不会下载草稿源码。
 
-**等待暂停了怎么办？** 每次最多等待 5 次长轮询或 260 秒。等待超时或点击「取消等待」只会暂停本地查询，云端可能仍在生成。点「继续等待」即可跟踪原任务。要结束本轮，请点「停止云端生成」。如果提交结果不明，先在网页核实，避免重复创建。
+**等待暂停了怎么办？** 每段最多等待 5 次长轮询或 260 秒。到限或点击「暂停查询」时，云端可能仍在生成。「继续查看」先核对最新轮次，再跟踪原任务。「停止云端生成」只针对指定轮次。如果提交结果未知，请在原卡点「核对原请求」。这会用原提交键重试，可能产生积分消耗，请勿另建相同任务。
+
+如果服务明确拒绝了请求，卡片提示已保留需求时，可在 15 分钟内恢复并重新确认。若提交结果未知且无法核对原请求，请到网站查看原任务和积分记录。核实后，卡片如有「解除重复提交限制」选项，可勾选确认后解除。解除本身不会提交或取消任务，重新生成可能再次扣费。
+
+**换了对话怎么找回任务？** 支持任务查询的站点可以直接问「帮我找昨天还在等我回答的月相任务」。只有当前授权下的任务可见。点「查看任务」核对最新状态。作品标明可续改时，可在原任务继续。旧站点请用原任务号查询，或回到原对话查看卡片。
 
 ## 本地制作与草稿
 
@@ -101,6 +107,7 @@ https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
 | 工具 | 用途 |
 | --- | --- |
 | `dongleya_create_task` | 展示待确认的需求，确认后新建或续改云端任务 |
+| `dongleya_list_tasks` | 按关键词、状态和分页游标查找当前授权下的任务（需站点支持） |
 | `dongleya_wait_task` | 查询进度、追问和本轮作品。有写权限时可能补存作品 |
 | `dongleya_stop_task` | 停止指定任务的当前轮次 |
 | `dongleya_list_works` | 搜索账号作品，按需翻页 |

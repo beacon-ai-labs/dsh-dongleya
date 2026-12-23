@@ -2,7 +2,7 @@
 
 [中文](README.zh.md) | English
 
-The official [Dongleya](https://dongleya.qq.com) plugin for **DeepSeek Harness (DSH)**. Build interactive lessons, 3D demos, educational games and picture books in chat. DSH creates HTML locally by default. You can also upload an existing file for online preview or ask Dongleya to create a work in the cloud.
+A **DeepSeek Harness (DSH)** plugin by the [Dongleya](https://dongleya.qq.com) team. Build interactive courseware, 3D demos, educational games and picture books locally without a Dongleya login. Connect your account for optional HTML draft uploads, browser previews and cloud creation. DSH model charges may still apply.
 
 [Installation](#installation) · [Cloud creation](#cloud-creation) · [Featured creations](#featured-creations) · [Tools](#tools)
 
@@ -14,7 +14,7 @@ Install and enable the plugin, then send one of these prompts to DSH.
 | --- | --- | --- |
 | Create locally | Follow the Dongleya guidelines to build a fractions lesson. Let me drag a slider to change the denominator and see a circle split into equal parts. | No Dongleya sign-in required |
 | Upload existing HTML | Check `index.html` in the current folder, upload it to Dongleya as a draft and give me a preview link. | Connect your account |
-| Create in the cloud (v0.2.0+) | Use Dongleya Cloud to create an interactive fractions lesson. Let me click slices of a circle to color them and show the fraction I’ve colored as I go. | Create and revise. Select progress tracking to see results in DSH. |
+| Create in the cloud (v0.2.0+) | Use Dongleya Cloud to create an interactive fractions lesson. Let me click slices of a circle to color them and show the fraction I’ve colored as I go. | Cloud creation |
 
 **Generating, revising and submitting answers may use creation credits from your connected Dongleya account.** After signing in, you still confirm each creation request. Your work stays private until you publish it on the Dongleya website.
 
@@ -25,7 +25,7 @@ Click a cover to try the work in your browser.
 <p align="center">
   <a href="https://dongleya.qq.com/community/items/plaza_mxn30j0r_y4dj" title="Flying Whale Town · 3D Demo"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/3d-whale-town.webp" width="48.2%" alt="Flying Whale Town · 3D Demo"></a>
   <a href="https://dongleya.qq.com/community/items/plaza_mxn5vrm3_6l9v" title="Mechanical Valley · Physics Lab · 3D Demo"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/3d-mechanical-valley.webp" width="48.2%" alt="Mechanical Valley · Physics Lab · 3D Demo"></a><br>
-  <a href="https://dongleya.qq.com/community/items/plaza_mxidid4y_kd3i" title="Natural History of a Cat · Interactive Courseware"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/courseware-cat-science.webp" width="48.2%" alt="Natural History of a Cat · Interactive Courseware"></a>
+  <a href="https://dongleya.qq.com/community/items/plaza_mxidid4y_kd3i" title="Natural History of a Cat · Interactive Simulation"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/courseware-cat-science.webp" width="48.2%" alt="Natural History of a Cat · Interactive Simulation"></a>
   <a href="https://dongleya.qq.com/community/items/plaza_mxhleo63_gq6t" title="Acid-Base Titration Lab · Science Experiment"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/courseware-acid-base-ar.webp" width="48.2%" alt="Acid-Base Titration Lab · Science Experiment"></a><br>
   <a href="https://dongleya.qq.com/community/items/plaza_mxhetx1b_11vf" title="Trust Me, The Bridge Holds · Educational Game"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/game-bridge-challenge.webp" width="48.2%" alt="Trust Me, The Bridge Holds · Educational Game"></a>
   <a href="https://dongleya.qq.com/community/items/plaza_mxg4r75v_sz3n" title="Myself · Interactive Picture Book"><img src="https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/.github/screenshots/works/book-myself.webp" width="48.2%" alt="Myself · Interactive Picture Book"></a>
@@ -76,18 +76,24 @@ https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
 Select **Sign in with Dongleya** on a chat card or in plugin settings. Check the account and budget on the website, select all the permissions you need in one visit, then confirm and return to DSH.
 
 - For uploads alone, leave all optional permissions unchecked.
-- To create a work and receive its card in DSH, choose **Create and revise** and **Track progress and results**. With creation access alone, follow the task on the website.
-- You can also select **Stop a round**, **Read works** and **Check credits**. Once you grant access, try asking “How many Dongleya creation credits do I have left?”
+- Choose **Cloud creation** to create, track and stop tasks. If your site lists them separately, select the actions you need. Existing grants stay unchanged. With write-only access, follow progress on the website.
+- Access to your works and account balance is optional. Checking credits does not authorize spending.
+
+On sites with grouped permissions, the initial daily budget for cloud creation is 50 credits. Existing settings are preserved. Check the amount shown on the website and adjust it under **Personal tokens**. Reaching the app or shared account limit pauses new tasks and revisions. Running tasks and replies can continue and may exceed the budget. Usage resets at midnight Beijing time.
 
 To **Add permissions** later, use plugin settings. Keep the existing permissions selected and add at least one more. Finish or stop active tasks before changing credentials. A new grant cannot control tasks from the old one. If you use a configured token, update it in plugin settings. You can [manage tokens and budgets](https://dongleya.qq.com/tokens) on the website.
 
 ### Review the brief and open the result
 
-1. **Review the card.** “Use Dongleya Cloud” tells DSH which tool to use. Check the creative brief, any selected format and any custom site, then choose **Confirm and create**. In DSH chat, an unconfirmed request expires after two minutes without being submitted.
+1. **Review the brief.** “Use Dongleya Cloud” selects the tool. For interactive courseware, choose **Interactive Simulation**. If the format is unclear, the card shows **Automatic**. Use **Edit brief and format**, then **Save for review**. Check the wording, format, site and credit notice before choosing **Confirm and create**. Confirmation expires after two minutes without submitting. For the next 15 minutes, choose **Review again** to recover the saved brief while the plugin and connection remain active.
 2. **Follow progress.** If Dongleya asks a question, answer on the card and choose **Submit and continue**. During generation, select **More** to open the task online or open the creation panel in supported DSH clients.
 3. **Open your work.** Select **Open work** on the result card. Sign in to the same account in your browser to view, edit or publish. In the panel, switch between **Session tasks** and **My works** to find a work. Opening the panel does not download draft source.
 
-**What if waiting pauses?** DSH waits for up to five long polls or 260 seconds at a time. If that limit is reached or you choose **Cancel wait**, generation may still be running. Choose **Continue waiting** to follow the same task or **Stop cloud generation** to end the round. If you’re unsure whether a request went through, check the website before submitting again.
+**What if tracking pauses?** DSH waits for up to five long polls or 260 seconds at a time. When that limit is reached or you choose **Pause tracking**, cloud generation may continue. **Continue tracking** checks the latest round first. **Stop cloud generation** targets only the specified round. If a submission is uncertain, choose **Check original request** on the original card. This retries with the same submission key and may use credits. Avoid starting a duplicate task.
+
+After a rejection, a saved brief can be reviewed and confirmed again for 15 minutes if the card offers that option. If the outcome is unknown and the original request cannot be retried, check the task and credit history on the website. Only then select **Allow a new request** if available. This does not submit or cancel anything. A new request may cost credits again.
+
+**How do I find a task in a new chat?** On supported sites, ask for a previous task by topic or status. Only tasks under your current grant are visible. Choose **Check task** for the latest state. Works marked for revision can be continued in their original task. On older sites, use the original task ID or reopen the original chat.
 
 ## Local creation and drafts
 
@@ -100,6 +106,7 @@ You can update an existing draft or ask DSH to retrieve the available HTML sourc
 | Tool | Purpose |
 | --- | --- |
 | `dongleya_create_task` | Show the brief for confirmation, then start or revise a cloud task |
+| `dongleya_list_tasks` | Find tasks by keyword, status and cursor under the current grant on supported sites |
 | `dongleya_wait_task` | Check progress, questions and results. With write access, it may also save pending results |
 | `dongleya_stop_task` | Stop the specified round of a task |
 | `dongleya_list_works` | Search and page through works in your account |

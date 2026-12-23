@@ -100,3 +100,15 @@ test('cordis.patch.yml, icons, screenshots.json, and built artifacts exist and m
   assert.ok(compareSemver(pkg.version, versions[0].version) >= 0);
   if (process.env.CHECK_PUBLISHED_INDEX === '1') assert.equal(versions[0].version, pkg.version);
 });
+
+test('search metadata identifies the author, local sign-in boundary and optional cloud creation', () => {
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  for (const term of [
+    '懂了鸭互动创作', '互动创作', '交互模拟', 'interactive simulation', '互动课件',
+    '3D 演示', '知识小游戏', '云端创作', 'interactive courseware', 'cloud creation',
+  ])
+    assert.ok(pkg.keywords.includes(term), term);
+  assert.match(pkg.description, /懂了鸭团队.*无需登录懂了鸭/);
+  assert.match(pkg.dsh.catalog.summary.en, /Dongleya team.*without a Dongleya login.*optional/i);
+  assert.equal(readFileSync('README.md', 'utf8'), readFileSync('README.zh.md', 'utf8'));
+});
