@@ -20,8 +20,8 @@
     "labels": {
       "courseware": {
         "title": {
-          "en": "Courseware",
-          "zh": "互动课件"
+          "en": "Interactive Simulation",
+          "zh": "交互模拟"
         }
       },
       "html5": {
@@ -52,8 +52,8 @@
         "zh": "懂了鸭互动创作"
       },
       "description": {
-        "en": "Official Dongleya plugin for DeepSeek Harness: create responsive HTML5 courseware, 3D demos, educational games, and picture books offline with one-click cloud preview.",
-        "zh": "懂了鸭官方互动创作插件：免登录即可创作多端自适应单文件动态课件、3D演示、知识小游戏与绘本并执行本地静态检查，支持一键浏览器授权上传及管理云端草稿。"
+        "en": "A DeepSeek Harness plugin by the Dongleya team. Create responsive HTML5 interactive simulations, 3D demos, educational games, and picture books locally without a Dongleya login. Connect to upload drafts for browser preview or use cloud creation.",
+        "zh": "懂了鸭团队出品。本地制作 HTML5 交互模拟、3D 演示、知识小游戏和绘本，支持静态检查，无需登录懂了鸭。连接账号后可上传草稿并在浏览器中预览，或选择云端创作。"
       },
       "icon": "./assets/icon-180.png",
       "author": "Dongleya (beacon-ai-labs)",
@@ -82,9 +82,27 @@
           "懂了鸭",
           "互动课件",
           "动态课件",
+          "交互模拟",
+          "interactive simulation",
           "教学动画",
+          "3D 演示",
+          "3D演示",
           "互动绘本",
-          "小游戏"
+          "小游戏",
+          "知识小游戏",
+          "懂了鸭互动创作",
+          "互动创作",
+          "云端创作",
+          "云端生成",
+          "云端草稿",
+          "本地免登录",
+          "课件",
+          "interactive courseware",
+          "offline HTML",
+          "cloud creation",
+          "cloud preview",
+          "interactive lessons",
+          "interactive HTML"
         ]
       },
       "versions": [
