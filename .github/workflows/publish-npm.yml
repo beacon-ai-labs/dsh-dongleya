@@ -26,7 +26,7 @@ jobs:
        (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft))
     runs-on: ubuntu-latest
     name: Publish dsh-dongleya
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -88,16 +88,38 @@ jobs:
           node -e '
           const pkg = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"));
           const target = process.env.TARGET_VERSION;
+          const url = `https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(target)}`;
+          const interval = 15_000;
+          const deadline = Date.now() + 15 * 60_000;
           (async () => {
-            for (let i = 0; i < 6; i++) {
-              const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}/${encodeURIComponent(target)}`);
-              if (res.ok) {
-                const info = await res.json();
-                console.log(`Verified ${info.name}@${info.version} on npm.`);
-                return;
+            // npm can accept the upload several minutes before the version is public.
+            for (let attempt = 1; ; attempt++) {
+              const start = Date.now();
+              if (start >= deadline) break;
+              const signal = AbortSignal.timeout(Math.min(interval, deadline - start));
+              try {
+                const res = await fetch(url, { signal, cache: "no-store" });
+                if (res.ok) {
+                  const info = await res.json();
+                  if (info?.name !== pkg.name || info.version !== target) {
+                    throw new Error(`Unexpected npm metadata for ${pkg.name}@${target}`);
+                  }
+                  console.log(`Verified ${info.name}@${info.version} on npm.`);
+                  return;
+                }
+                await res.body?.cancel();
+                if (![404, 408, 429].includes(res.status) && res.status < 500) {
+                  throw new Error(`Cannot verify npm package (HTTP ${res.status})`);
+                }
+                console.log(`npm check ${attempt}: HTTP ${res.status}`);
+              } catch (err) {
+                if (!signal.aborted && !(err instanceof TypeError)) throw err;
+                console.log(`npm check ${attempt}: ${signal.aborted ? "timeout" : "network error"}`);
               }
-              await new Promise((r) => setTimeout(r, 5000));
+              const next = start + interval;
+              if (next >= deadline) break;
+              await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - Date.now())));
             }
-            throw new Error(`Published package ${pkg.name}@${target} not visible on npm yet`);
+            throw new Error(`Could not verify ${pkg.name}@${target} within 15 minutes. Check npm before retrying publication.`);
           })();
           '
