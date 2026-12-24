@@ -52,8 +52,8 @@
         "zh": "懂了鸭互动创作"
       },
       "description": {
-        "en": "A DeepSeek Harness plugin by the Dongleya team. Create responsive HTML5 interactive simulations, 3D demos, educational games, and picture books locally without a Dongleya login. Connect to upload drafts for browser preview or use cloud creation.",
-        "zh": "懂了鸭团队出品。本地制作 HTML5 交互模拟、3D 演示、知识小游戏和绘本，支持静态检查，无需登录懂了鸭。连接账号后可上传草稿并在浏览器中预览，或选择云端创作。"
+        "en": "Interactive courseware for DSH by the Dongleya team. Teach moon phases, physics experiments and geometry with interactive simulations, 3D demos, games and picture books. Ask Dongleya for cloud creation or work locally without a Dongleya login, with optional draft uploads.",
+        "zh": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。教师备课可制作月相变化、物理实验、几何演示等互动课件，也能做 3D 演示、知识小游戏和绘本。点名懂了鸭优先云端创作，本地制作无需登录懂了鸭，可选上传私有草稿。"
       },
       "icon": "./assets/icon-180.png",
       "author": "Dongleya (beacon-ai-labs)",
@@ -86,26 +86,54 @@
           "interactive simulation",
           "教学动画",
           "3D 演示",
-          "3D演示",
           "互动绘本",
           "小游戏",
           "知识小游戏",
           "懂了鸭互动创作",
           "互动创作",
           "云端创作",
-          "云端生成",
-          "云端草稿",
-          "本地免登录",
           "课件",
           "interactive courseware",
-          "offline HTML",
           "cloud creation",
-          "cloud preview",
           "interactive lessons",
-          "interactive HTML"
+          "interactive HTML",
+          "教师备课",
+          "课堂演示",
+          "教学演示",
+          "制作课件",
+          "月相变化",
+          "物理实验",
+          "几何演示",
+          "科学实验",
+          "lesson planning",
+          "classroom demonstrations",
+          "moon phases",
+          "lunar phases",
+          "physics experiments",
+          "geometry demonstrations",
+          "science simulations",
+          "offline HTML",
+          "静态检查",
+          "免登录",
+          "云端草稿",
+          "cloud preview",
+          "本地制作",
+          "云端生成",
+          "3D演示",
+          "本地免登录"
         ]
       },
       "versions": [
+        {
+          "version": "0.2.2",
+          "publishTimestamp": 1798104197,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.1"
+          }
+        },
         {
           "version": "0.2.1",
           "publishTimestamp": 1798029361,
