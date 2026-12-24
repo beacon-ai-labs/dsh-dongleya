@@ -79,8 +79,7 @@ function setup(t, respond, oauth = false, discover = () => Object.keys(toolScope
     call = 'call',
     session = 's',
     signal = new AbortController().signal,
-    blocking = false,
-  ) => cloud.execute(tool, args, session, call, signal, blocking);
+  ) => cloud.execute(tool, args, session, call, signal);
   const view = (call = 'call') => cloud.view({ session: 's', call });
   const act = (v, action, extra = {}) =>
     cloud.act({ session: 's', ref: v.task_ref, revision: v.revision, nonce: v.buttons[action], action, ...extra });
@@ -141,10 +140,10 @@ test('reject unexpected arguments, invalid IDs, unsafe pages, malformed answers 
     assert.throws(() => result('wait_task', { task_id: 't1' }, { ...needs, questions: [question, q] }, site));
 });
 
-test('blocking confirmation, rejection of replay, cross-session, arbitrary parameters and termination', async (t) => {
-  const { execute, view, act, calls, cloud, store } = setup(t, () => task, true);
-  const p = execute('create_task', { prompt }, 'call', 's', undefined, true);
-  await sleep(5);
+test('confirmation survives tool completion and rejects replay, cross-session and arbitrary parameters', async (t) => {
+  const { execute, view, act, calls, cloud, store } = setup(t, () => ({ ...task, status: 'completed' }), true);
+  const p = await execute('create_task', { prompt });
+  assert.equal(p.status, 'pending_confirmation');
   const v = await view();
   assert.equal(v.status, 'pending_confirmation');
   assert.equal(v.prompt, prompt);
@@ -154,19 +153,19 @@ test('blocking confirmation, rejection of replay, cross-session, arbitrary param
   assert.equal(calls.length, 0);
   const clicks = await Promise.allSettled([act(v, 'confirmCreate'), act(v, 'confirmCreate')]);
   assert.equal(clicks.filter((r) => r.status === 'fulfilled').length, 1);
-  const accepted = await p;
-  assert.equal(accepted.next_action, 'wait');
+  const accepted = p;
+  assert.equal(accepted.next_action, 'end_turn');
   assert.equal(JSON.stringify(accepted).includes(prompt), false);
   assert.equal(JSON.stringify(store.peek().activity).includes(prompt), false);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.filter(c => c.name === 'create_task').length, 1);
   assert.equal(calls[0].arguments.prompt, prompt);
   assert.deepEqual(Object.keys(calls[0].arguments), ['prompt', 'idempotency_key']);
   const controller = new AbortController();
-  const cancel = execute('create_task', { prompt }, 'second', 's', controller.signal, true);
-  await sleep(5);
   controller.abort();
-  assert.equal((await cancel).status, 'cancelled');
-  assert.equal(calls.length, 1);
+  const cancel = await execute('create_task', { prompt }, 'second', 's', controller.signal);
+  assert.equal(cancel.status, 'error');
+  assert.equal((await view('second')).buttons.confirmCreate, undefined);
+  assert.equal(calls.filter(c => c.name === 'create_task').length, 1);
 });
 
 test('the confirmation, submission and explicit retry share the same creative brief', async (t) => {
@@ -343,17 +342,15 @@ test('cancel before first progress keeps the accepted round resumable, no remote
       ? task
       : new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error()))),
   );
-  const create = execute('create_task', { prompt }, 'create', 's', undefined, true);
-  await sleep(5);
+  const create = await execute('create_task', { prompt }, 'create');
   await act(await view('create'), 'confirmCreate');
-  const accepted = await create;
-  const job = execute('wait_task', { task_id: 't1', task_ref: accepted.task_ref });
+  assert.equal(create.status, 'pending_confirmation');
   await sleep(5);
-  await act(await view(), 'cancelWait');
-  const paused = await job;
+  await act(await view('create'), 'cancelWait');
+  const paused = await view('create');
   assert.equal(paused.status, 'running');
   assert.equal(paused.paused, true);
-  assert.ok((await view()).buttons.resume);
+  assert.ok((await view('create')).buttons.resume);
   assert.deepEqual(
     calls.map((c) => c.name),
     ['create_task', 'wait_task'],
@@ -818,8 +815,7 @@ test('edit, expiry and recovery rotate controls, preserve user edits and never s
   let clock = now;
   t.mock.method(Date, 'now', () => clock);
   assert.equal((await execute('create_task', { prompt, content_mode: 'animation' })).code, 'UNSUPPORTED_MODE');
-  const pending = execute('create_task', { prompt }, 'edit', 's', undefined, true);
-  await sleep(5);
+  await execute('create_task', { prompt }, 'edit');
   const original = await view('edit');
   assert.deepEqual(original.modes, ['study-cards']);
   await act(original, 'edit', { prompt: moon, content_mode: 'study-cards' });
@@ -829,7 +825,7 @@ test('edit, expiry and recovery rotate controls, preserve user edits and never s
   assert.equal(edited.confirmUntil, now + 120000);
   clock = edited.confirmUntil;
   await assert.rejects(act(edited, 'confirmCreate'));
-  assert.equal((await pending).status, 'confirmation_expired');
+  assert.equal((await view('edit')).status, 'confirmation_expired');
   const expired = await view('edit');
   assert.equal(expired.buttons.confirmCreate, undefined);
   await act(expired, 'restore');
@@ -847,12 +843,11 @@ test('edit, expiry and recovery rotate controls, preserve user edits and never s
 test('a confirmed edit wins over abort, and a lost receipt cannot become a fresh write', async t => {
   const { execute, view, act, calls } = setup(t, () => ({ wrong: true }), true, discover);
   const controller = new AbortController();
-  const pending = execute('create_task', { prompt }, 'a', 's', controller.signal, true);
-  await sleep(5);
+  await execute('create_task', { prompt }, 'a', 's', controller.signal);
   await act(await view('a'), 'edit', { prompt: moon });
   await act(await view('a'), 'confirmCreate');
   controller.abort();
-  assert.equal((await pending).status, 'outcome_unknown');
+  assert.equal((await view('a')).status, 'outcome_unknown');
   assert.equal(calls[0].arguments.prompt, moon);
   const again = await execute('create_task', { prompt: moon }, 'b');
   assert.equal(again.status, 'outcome_unknown');
@@ -948,7 +943,7 @@ test('an unconfirmed write is reserved atomically across windows and survives a 
   const api = new DongleyaApi(site, new DongleyaAuthorization(store, site), () => undefined);
   const second = new Creation(api, () => true);
   t.after(() => { second.dispose(); api.auth.dispose(); });
-  const create = () => second.execute('create_task', { prompt }, 'other', 'b', new AbortController().signal, false);
+  const create = () => second.execute('create_task', { prompt }, 'other', 'b', new AbortController().signal);
   await execute('create_task', { prompt });
   await create();
   const v = await second.view({ session: 'other', call: 'b' });
@@ -1007,6 +1002,8 @@ test('resuming checks the same round first, then uses at most five more long pol
   await act(await view(), 'resume');
   await sleep(5);
   assert.deepEqual(calls.map(c => c.arguments.timeout_sec), [0, 0, 50, 50, 50, 50, 50]);
+  assert.equal((await view()).background, true);
+  await act(await view(), 'cancelWait');
   assert.equal((await view()).paused, true);
 });
 
@@ -1056,13 +1053,12 @@ test('an older stop request verifies the known replacement and sends no stop', a
 test('a revision can use a stopped task when the listing and latest round agree', async t => {
   const stopped = { ...row, status: 'stopped', available_actions: ['wait_task', 'continue_task'] };
   const { execute, view, act, calls } = setup(t, name => name === 'list_tasks' ? { tasks: [stopped] } :
-    name === 'wait_task' ? stopped : { ...task, round_id: 'r2' }, true, directory);
+    name === 'wait_task' ? (calls.length <= 3 ? stopped : { ...task, round_id: 'r2', status: 'completed' }) : { ...task, round_id: 'r2' }, true, directory);
   await execute('list_tasks', {});
-  const pending = execute('create_task', { prompt, task_id: 't1' }, 'revision', 's', undefined, true);
-  await sleep(5);
+  await execute('create_task', { prompt, task_id: 't1' }, 'revision');
   await act(await view('revision'), 'confirmCreate');
-  assert.equal((await pending).round_id, 'r2');
-  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'create_task']);
+  assert.equal((await view('revision')).round_id, 'r2');
+  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'create_task', 'wait_task']);
   assert.equal(calls[3].arguments.task_id, row.task_id);
 });
 
@@ -1103,10 +1099,10 @@ for (const status of [401, 403]) {
     const blocked = await view();
     assert.equal(blocked.status, status === 401 ? 'login_required' : 'scope_required');
     assert.equal(blocked.unresolved, true);
-    assert.deepEqual(Object.keys(blocked.buttons), ['authorize']);
+    assert.deepEqual(Object.keys(blocked.buttons), ['authorize', 'dismissNotice']);
     assert.equal(blocked.prompt, undefined);
     const auth = await cloud.authorize({ session: 's', ref: blocked.task_ref, revision: blocked.revision,
-      action: 'authorize', nonce: blocked.buttons.authorize });
+      action: 'authorize', nonce: blocked.buttons.authorize }, async options => ({ ...options, attempt_id: 'test' }));
     assert.equal(auth.required, status === 401 ? undefined : 'creation:write');
     assert.equal((await execute('create_task', { retry_ref: original.task_ref }, 'again')).status, 'error');
     assert.deepEqual(calls[0], calls[1]);
@@ -1289,7 +1285,7 @@ test('stale acknowledgements cannot remove a new reservation in another window',
   await execute('create_task', { prompt });
   await act(await view(), 'confirmCreate');
   now += 901000;
-  await second.execute('create_task', { prompt }, 'other', 'b', new AbortController().signal, false);
+  await second.execute('create_task', { prompt }, 'other', 'b', new AbortController().signal);
   const stale = await second.view({ session: 'other', call: 'b' });
   assert.ok(stale.buttons.acknowledge);
   const before = await view();
@@ -1334,14 +1330,13 @@ test('a rejected fixed token offers settings guidance instead of a replay loop',
 test('a listed task that finished after discovery can be revised only on the checked round', async t => {
   const { execute, view, act, calls } = setup(t, name => name === 'list_tasks' ?
     { tasks: [{ ...row, status: 'needs_input', available_actions: ['reply_task'] }] } :
-    name === 'wait_task' ? { ...task, status: 'completed' } : { ...task, round_id: 'r2' }, true, directory);
+    name === 'wait_task' ? { ...task, status: 'completed', round_id: calls.length <= 4 ? 'r1' : 'r2' } : { ...task, round_id: 'r2' }, true, directory);
   await execute('list_tasks', {}, 'a');
   await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'b');
-  const pending = execute('create_task', { prompt, task_id: 't1' }, 'c', 's', undefined, true);
-  await sleep(5);
+  await execute('create_task', { prompt, task_id: 't1' }, 'c');
   await act(await view('c'), 'confirmCreate');
-  assert.equal((await pending).round_id, 'r2');
-  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'wait_task', 'create_task']);
+  assert.equal((await view('c')).round_id, 'r2');
+  assert.deepEqual(calls.map(c => c.name), ['list_tasks', 'wait_task', 'wait_task', 'wait_task', 'create_task', 'wait_task']);
 });
 
 for (const status of ['completed', 'failed', 'stopped', 'insufficient_credits']) {
@@ -1419,7 +1414,7 @@ test('gateway HTML after sending a write only permits an explicit same-key check
   await act(await view(), 'confirmCreate');
   const failed = await view();
   assert.equal(failed.status, 'outcome_unknown');
-  assert.deepEqual(Object.keys(failed.buttons), ['retrySame']);
+  assert.deepEqual(Object.keys(failed.buttons), ['retrySame', 'dismissNotice']);
   await act(failed, 'retrySame');
   assert.deepEqual(calls[1], calls[0]);
 });
@@ -1462,11 +1457,11 @@ for (const loss of ['expiry', 'external logout', 'local logout', 'grant replacem
       const login = await read();
       assert.equal(login.status, 'login_required');
       assert.equal(login.unresolved, true);
-      assert.deepEqual(Object.keys(login.buttons), ['authorize']);
+      assert.deepEqual(Object.keys(login.buttons), ['authorize', 'dismissNotice']);
       assert.equal(login.task_id, undefined);
       assert.equal(login.prompt, undefined);
       await assert.rejects(cloud.authorize({ session: 's', ref: blocked.task_ref,
-        revision: blocked.revision, nonce: blocked.buttons.authorize, action: 'authorize' }));
+        revision: blocked.revision, nonce: blocked.buttons.authorize, action: 'authorize' }, async () => ({ attempt_id: 'test' })));
       assert.equal((await execute('create_task', { retry_ref: blocked.task_ref }, 'again')).status, 'error');
     }
     assert.equal(calls.length, 2);
@@ -1484,4 +1479,723 @@ test('checking a live round in a different chat preserves its original reference
     assert.equal(recovered.status, 'running');
     assert.deepEqual(Object.keys(recovered.buttons), ['refresh']);
   }
+});
+
+for (const scenario of [
+  'approved', 'denied', 'expired link', 'expired brief', 'missing write', 'missing tool', 'wrong profile',
+  'missing identity', 'rotated grant', 'two cards', 'previous task', 'site changed', 'write removed', 'write only',
+  'profile outage', 'tools outage', 'changed after outage',
+]) {
+  test('card-bound login and explicit confirmation · ' + scenario, async t => {
+    const { redirect, callback } = await import('./cloud-fixtures.mjs');
+    let now = Date.now(), current = true, discovery = 0, checks = 0;
+    t.mock.method(Date, 'now', () => now);
+    const fresh = stored(scenario === 'missing identity' ? null : 'reader');
+    const scope = scenario === 'missing write' ? 'works:read' :
+      scenario === 'write only' ? 'creation:write' : 'creation:write creation:read';
+    const store = credentials();
+    const auth = new DongleyaAuthorization(store, site);
+    const cloud = new Creation(new DongleyaApi(site, auth, () => undefined), () => current);
+    t.after(() => { cloud.dispose(); auth.dispose(); });
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url.endsWith('/token')) return Response.json({ success: true, data: {
+        access_token: fresh.accessToken, token_id: fresh.tokenId, user: fresh.user, scope, expires_in: 3600,
+      } });
+      if (url.endsWith('/whoami') && ++checks === 1 && scenario.endsWith('outage') && scenario !== 'tools outage')
+        return new Response('unavailable', { status: 502 });
+      if (url.endsWith('/whoami')) return Response.json({ success: true, data: {
+        token: { id: fresh.tokenId }, user: scenario === 'wrong profile' ? stored('other').user : fresh.user, scope,
+      } });
+      assert.equal(url, site + '/api/mcp/agent/creation-tasks');
+      const { id, method, params } = JSON.parse(init.body);
+      if (method === 'tools/list') {
+        discovery++;
+        if (scenario === 'tools outage' && discovery === 1) return new Response('unavailable', { status: 502 });
+        const tools = [{ name: 'wait_task' }];
+        if (scenario !== 'missing tool' && !(scenario === 'write removed' && discovery > 1))
+          tools.push({ name: 'create_task', inputSchema: { properties: { content_mode: { enum: ['interactive-simulation'] } } } });
+        return Response.json({ id, jsonrpc: '2.0', result: { tools } });
+      }
+      requests.push(params);
+      const data = params.name === 'create_task' ? task : needs;
+      return Response.json({ id, jsonrpc: '2.0', result: { content: [{ type: 'text', text: JSON.stringify(data) }] } });
+    });
+    const session = 'moon';
+    const open = (call, args) => cloud.execute('create_task', args, session, call, new AbortController().signal);
+    const view = ref => cloud.view({ session, ref });
+    const control = (v, action) => ({ session, ref: v.task_ref, revision: v.revision, nonce: v.buttons[action], action });
+    const start = data => cloud.authorize(data, options => auth.startBrowserLogin(redirect, undefined, undefined, options));
+    const original = await open('a', { prompt: '用懂了鸭帮我做一份《月相变化》的交互模拟',
+      content_mode: 'interactive-simulation', ...(scenario === 'previous task' ? { task_id: 't1' } : {}) });
+    assert.equal(original.status, 'login_required');
+    assert.equal(original.next_action, 'end_turn');
+    const ref = original.task_ref;
+    const initial = control(await view(ref), 'authorize');
+    await assert.rejects(start({ ...initial, session: 'another' }));
+    const link = await start(initial);
+    await assert.rejects(start(initial));
+    assert.equal((await view(ref)).loginAttempt, link.attempt_id);
+    assert.deepEqual((await view(ref)).buttons, {});
+    if (scenario === 'expired link') {
+      now += 301000;
+      assert.equal((await view(ref)).loginIssue, 'login_expired');
+      assert.equal(await auth.completeBrowserCallback(callback(link)), 'expired');
+    } else if (scenario === 'denied') {
+      const query = callback(link);
+      query.set('error', 'access_denied');
+      assert.equal(await auth.completeBrowserCallback(query), 'denied');
+      assert.equal((await view(ref)).loginIssue, 'login_denied');
+    } else if (scenario === 'two cards') {
+      const other = await open('b', { prompt: '物理实验' });
+      const newer = await start(control(await view(other.task_ref), 'authorize'));
+      assert.notEqual(link.attempt_id, newer.attempt_id);
+      assert.equal(await auth.completeBrowserCallback(callback(link)), 'state_mismatch');
+      assert.equal(await auth.completeBrowserCallback(callback(newer)), 'success');
+      assert.equal((await view(other.task_ref)).prompt, '物理实验');
+      const inactive = await view(ref);
+      assert.equal(inactive.status, 'linkedCloud');
+      assert.deepEqual(inactive.buttons, {});
+    } else {
+      assert.equal(await auth.completeBrowserCallback(callback(link)), 'success');
+      if (scenario === 'site changed') {
+        current = false;
+        await assert.rejects(view(ref));
+        assert.deepEqual(requests, []);
+        return;
+      }
+      if (scenario === 'expired brief') now += 901000;
+      if (scenario === 'rotated grant') store.peek().authorization.connectionId = 'replacement';
+      const [card, concurrent] = await Promise.all([view(ref), view(ref)]);
+      assert.deepEqual(concurrent.buttons, card.buttons);
+      assert.equal(card.task_ref, ref);
+      assert.equal(card.loginAttempt, undefined);
+      assert.deepEqual(requests, []);
+      if (scenario.endsWith('outage')) {
+        assert.equal(card.code, 'verificationUnavailable');
+        assert.ok(card.buttons.verifyLogin && card.buttons.dismissNotice);
+        assert.equal(card.buttons.restore, undefined);
+        assert.equal(card.prompt, undefined);
+        if (scenario === 'changed after outage') store.peek().authorization.connectionId = 'changed';
+        const retry = control(card, 'verifyLogin');
+        await cloud.act(retry);
+        await assert.rejects(cloud.act(retry));
+        const next = await view(ref);
+        if (scenario === 'changed after outage') {
+          assert.equal(next.buttons.confirmCreate, undefined);
+          assert.equal(next.prompt, undefined);
+        } else {
+          assert.ok(next.buttons.confirmCreate);
+          assert.equal(next.prompt, '做一份《月相变化》的交互模拟');
+        }
+        assert.deepEqual(requests, []);
+        return;
+      }
+      if (['approved', 'write removed', 'write only'].includes(scenario)) {
+        assert.equal(discovery, 1);
+        assert.equal(card.status, 'pending_confirmation');
+        assert.equal(card.prompt, '做一份《月相变化》的交互模拟');
+        assert.equal(card.content_mode, 'interactive-simulation');
+        assert.equal(card.confirmRemainingMs, 120000);
+        assert.equal((await open('retry', { retry_ref: ref })).task_ref, ref);
+        const action = control(card, 'confirmCreate');
+        await cloud.act(action);
+        await assert.rejects(cloud.act(action));
+        if (scenario === 'write removed') {
+          assert.equal((await view(ref)).code, 'TOOL_UNAVAILABLE');
+          assert.deepEqual(requests, []);
+          return;
+        }
+        await sleep(5);
+        if (scenario === 'write only') {
+          assert.equal(card.tracking, false);
+          assert.deepEqual(requests.map(r => r.name), ['create_task']);
+          assert.equal((await view(ref)).buttons.refresh, undefined);
+          return;
+        }
+        assert.deepEqual(requests.map(r => r.name), ['create_task', 'wait_task']);
+        assert.equal(requests[0].arguments.prompt, card.prompt);
+        assert.equal((await view(ref)).status, 'needs_input');
+        assert.ok((await view(ref)).buttons.answer);
+        return;
+      }
+      if (scenario === 'missing write') {
+        assert.equal(card.status, 'scope_required');
+        assert.ok(card.buttons.authorize);
+        assert.equal(discovery, 0);
+      } else if (scenario === 'expired brief' || scenario === 'previous task')
+        assert.ok(['linkedCloud', 'connectedCheck'].includes(card.status));
+      else assert.equal(card.status, 'error');
+    }
+    assert.equal((await view(ref)).buttons.confirmCreate, undefined);
+    assert.equal((await view(ref)).prompt, undefined);
+    assert.deepEqual(requests, []);
+  });
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+for (const end of ['completed', 'needs_input', 'failed', 'stopped', 'insufficient_credits', 'network', 'rate',
+  'pause', 'stop', 'dispose', 'different round', 'revoked', 'different grant', 'expired', 'limit', 'manual', 'lookup', '401', 'saved later', 'save failed', 'offline limit', 'rate limit', 'lost read']) {
+  test('automatic follow-up after five waits · ' + end, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    let reads = 0;
+    const { execute, view, act, cloud, calls, store } = setup(t, (name, args) => {
+      if (name === 'create_task') return task;
+      if (name === 'stop_task') return { task_id: 't1', round_id: 'r1', stopped: true };
+      if (++reads <= 5 || end === 'limit') return task;
+      if (end === '401') return rpcError(401, 'UNAUTHORIZED');
+      if (end === 'offline limit') throw new Error('offline');
+      if (end === 'rate limit') return rpcError(429, 'RATE_LIMIT_EXCEEDED', { retry_after_sec: 30 });
+      if (end === 'save failed' || (end === 'saved later' && reads < 8))
+        return { ...task, status: 'completed', works_unavailable: true };
+      if (end === 'network' && reads === 6) throw new Error('offline');
+      if (end === 'rate' && reads === 6) return rpcError(429, 'RATE_LIMIT_EXCEEDED', { retry_after_sec: 90 });
+      if (end === 'revoked') return rpcError(403, 'AGENT_TOKEN_CREATION_NOT_ALLOWED', { required_scope: 'creation:read' });
+      if (end === 'different round') return { ...task, round_id: 'r2' };
+      if (end === 'needs_input') return needs;
+      if (['failed', 'stopped', 'insufficient_credits'].includes(end)) return { ...task, status: end };
+      return { ...task, status: 'completed', works: [work] };
+    }, true);
+    const advance = async ms => { t.mock.timers.tick(ms); await settle(); };
+    await execute('create_task', { prompt });
+    await act(await view(), 'confirmCreate');
+    await settle();
+    const watching = await view();
+    assert.equal(watching.background, true);
+    assert.ok(watching.buttons.cancelWait);
+    assert.equal(reads, 5);
+    await advance(29999);
+    assert.equal(reads, 5);
+    if (end === 'pause' || end === 'manual') await act(watching, 'cancelWait');
+    if (end === 'stop') await act(watching, 'stop');
+    if (end === 'dispose') cloud.dispose();
+    if (end === 'lost read') store.peek().authorization.optionalScopes = ['creation:write'];
+    if (end === 'expired') store.peek().authorization.expiresAt = Date.now() - 1;
+    if (end === 'different grant') store.peek().authorization.connectionId = 'changed';
+    if (end === 'lookup') {
+      const snapshot = await execute('wait_task', { task_id: 't1' }, 'inspect', 'other');
+      assert.equal(snapshot.status, 'completed');
+      assert.equal(calls.at(-1).arguments.timeout_sec, 0);
+    }
+    await advance(1);
+    if (end === 'manual') {
+      assert.equal(reads, 5);
+      await act(await view(), 'resume');
+      await settle();
+    }
+    if (end === 'network' || end === 'rate') {
+      await advance(end === 'network' ? 59999 : 89999);
+      assert.equal(reads, 6);
+      await advance(1);
+    }
+    if (['saved later', 'save failed'].includes(end)) {
+      await advance(1999);
+      assert.equal(reads, 6);
+      await advance(1);
+      assert.equal(reads, 7);
+      await advance(4000);
+      assert.equal(reads, 8);
+    }
+    if (['limit', 'offline limit', 'rate limit'].includes(end)) {
+      await advance(60000);
+      for (let n = 0; n < 13; n++) await advance(120000);
+      assert.equal(reads, 20);
+    }
+    const finalReads = reads;
+    await advance(1900000);
+    assert.equal(reads, finalReads);
+    assert.equal(calls.filter(c => c.name === 'create_task').length, 1);
+    assert.equal(calls.filter(c => c.name === 'stop_task').length, end === 'stop' ? 1 : 0);
+    assert.ok(calls.slice(6).every(c => c.name === 'stop_task' || (c.name === 'wait_task' && c.arguments.timeout_sec === 0)));
+    if (['dispose', 'different grant'].includes(end)) {
+      assert.equal(reads, 5);
+      await assert.rejects(view());
+      return;
+    }
+    const final = await view();
+    assert.ok(!final.background && !final.busy);
+    if (['rate limit', 'offline limit', '401', 'lost read', 'save failed'].includes(end)) {
+      if (end === '401') {
+        assert.equal(final.status, 'login_required');
+        assert.equal(final.task_id, undefined);
+      } else if (end === 'lost read') {
+        assert.equal(final.status, 'scope_required');
+        assert.equal(reads, 5);
+      } else if (end === 'save failed') {
+        assert.equal(final.works_unavailable, true);
+      } else {
+        assert.equal(final.code, end === 'offline limit' ? 'NETWORK' : 'RATE_LIMIT_EXCEEDED');
+        assert.equal(final.paused, true);
+      }
+      assert.ok(final.notice && final.buttons.dismissNotice);
+      await act(final, 'dismissNotice');
+      assert.ok((await view()).dockHidden);
+    } else if (['pause', 'limit', 'different round'].includes(end)) {
+      assert.equal(final.paused, true);
+      if (end === 'different round') assert.equal(final.code, 'CREATION_VERSION_CONFLICT');
+      if (end === 'pause') {
+        assert.equal(reads, 5);
+        assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [] });
+      }
+    } else if (end === 'expired' || end === 'revoked') {
+      assert.equal(final.status, end === 'expired' ? 'login_required' : 'scope_required');
+      assert.equal(final.buttons.confirmCreate, undefined);
+    } else if (['failed', 'stopped', 'insufficient_credits', 'needs_input', 'stop'].includes(end)) {
+      assert.equal(final.status, end === 'stop' ? 'stopped' : end);
+      if (end === 'needs_input') assert.ok(final.buttons.answer);
+      if (end === 'stop' || end === 'stopped') {
+        const remote = end === 'stopped';
+        assert.equal(!!final.notice, remote);
+        assert.equal(!!final.buttons.dismissNotice, remote);
+        assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: remote ? [final.task_ref] : [] });
+      }
+    } else {
+      assert.equal(final.status, 'completed');
+      assert.equal(final.works[0].title, work.title);
+      {
+        assert.equal(final.notice, true);
+        await act(final, 'dismissNotice');
+        assert.ok(!(await view()).notice);
+        assert.equal((await view()).works[0].title, work.title);
+      }
+    }
+  });
+}
+
+test('cached discovery cannot override a known scope loss', async t => {
+  const { execute, calls, store } = setup(t, () => task, true);
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  store.peek().authorization.optionalScopes = [];
+  const v = await execute('create_task', { prompt }, 'restricted');
+  assert.equal(v.status, 'scope_required');
+  assert.equal(v.required, 'creation:write');
+  assert.equal(calls.length, 1);
+});
+
+test('foreground deadline hands a pending read to background without another generation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'], now: Date.now() });
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 260000 ? deadline.signal : timeout(ms));
+  const { execute, act, view, calls } = setup(t, (name, args, signal) => {
+    if (name === 'create_task') return task;
+    if (!args.timeout_sec) return { ...task, status: 'completed', works: [work] };
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  assert.equal(calls.at(-1).arguments.timeout_sec, 50);
+  deadline.abort();
+  await settle();
+  assert.equal((await view()).background, true);
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.equal((await view()).status, 'completed');
+  assert.deepEqual(calls.map(c => c.name), ['create_task', 'wait_task', 'wait_task']);
+});
+
+test('simultaneous identical briefs in one session share a single confirmation and expiry', async t => {
+  const { execute, view, act, calls } = setup(t, () => ({ ...task, status: 'completed' }), true);
+  const [a, b] = await Promise.all(['a', 'b'].map(call => execute('create_task', { prompt }, call)));
+  assert.equal(a.task_ref, b.task_ref);
+  const initial = await view('a');
+  assert.equal(initial.confirmUntil, (await view('b')).confirmUntil);
+  assert.notEqual((await execute('create_task', { prompt }, 'c', 'other')).task_ref, a.task_ref);
+  const second = await view('b');
+  await act(initial, 'confirmCreate');
+  await assert.rejects(act(second, 'confirmCreate'));
+  assert.equal(calls.filter(c => c.name === 'create_task').length, 1);
+});
+
+test('a late snapshot cannot replace a newer round after a background read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  let release;
+  const { execute, act, view, calls } = setup(t, (name, args) => {
+    if (name === 'create_task' || args.timeout_sec) return task;
+    if (!release) return new Promise(resolve => { release = resolve; });
+    return { ...task, round_id: 'r2' };
+  }, true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  const snapshot = execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'old', 'other');
+  await settle();
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.equal((await view()).round_id, 'r2');
+  release({ ...task, status: 'completed', works: [work] });
+  assert.equal((await snapshot).code, 'CREATION_VERSION_CONFLICT');
+  const updated = await view();
+  assert.equal(updated.round_id, 'r2');
+  assert.equal(updated.status, 'running');
+  assert.equal(updated.works, undefined);
+  assert.equal(calls.length, 8);
+});
+
+test('login from settings retires unbound cards without adopting the brief', async t => {
+  const { execute, view, act, calls, store, cloud } = setup(t, () => task, true);
+  store.peek().authorization = undefined;
+  const first = await execute('create_task', { prompt });
+  assert.equal((await execute('create_task', { prompt }, 'same')).task_ref, first.task_ref);
+  const login = await view();
+  assert.ok(login.buttons.dismissNotice);
+  await act(login, 'dismissNotice');
+  assert.ok((await view()).dockHidden);
+  const other = await execute('create_task', { prompt: 'another' }, 'another');
+  const old = await view('another');
+  store.peek().authorization = stored('replacement');
+  assert.equal((await view('another')).status, 'linkedCloud');
+  await assert.rejects(cloud.authorize({ session: 's', ref: other.task_ref,
+    nonce: old.buttons.authorize, revision: old.revision }, () => assert.fail()));
+  assert.deepEqual(calls, []);
+});
+
+test('dock discovery returns only live session refs and dismissing uncertainty keeps the hold', async t => {
+  const { execute, view, act, calls, cloud, store } = setup(t, () => ({ wrong: true }), true);
+  const a = await execute('create_task', { prompt });
+  const discover = session => cloud.dock({ session, dock: true });
+  assert.deepEqual(await discover('s'), { refs: [a.task_ref] });
+  assert.deepEqual(await discover('other'), { refs: [] });
+  await act(await view(), 'confirmCreate');
+  const unknown = await view();
+  assert.equal(unknown.status, 'outcome_unknown');
+  assert.deepEqual(await discover('s'), { refs: [a.task_ref] });
+  const hold = structuredClone(store.peek().activity);
+  await act(unknown, 'dismissNotice');
+  await assert.rejects(act(unknown, 'dismissNotice'));
+  assert.deepEqual(await discover('s'), { refs: [] });
+  assert.deepEqual(store.peek().activity, hold);
+  assert.equal((await execute('create_task', { prompt }, 'again')).status, 'outcome_unknown');
+  assert.equal(calls.length, 1);
+  cloud.reset();
+  assert.deepEqual(await discover('s'), { refs: [] });
+});
+
+test('retry reference expires before the timer callback', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { execute, calls, view } = setup(t, () => task);
+  const a = await execute('create_task', { prompt });
+  now += 120000;
+  assert.equal((await execute('create_task', { retry_ref: a.task_ref }, 'check')).status, 'confirmation_expired');
+  assert.ok((await view()).buttons.restore);
+  assert.equal(calls.length, 0);
+});
+
+test('sleeping tasks free both foreground slots and background tracking has a separate limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  let id = 0;
+  const { execute, act, view, calls } = setup(t, (name, args) =>
+    ({ ...task, task_id: name === 'create_task' ? 't' + (++id) : args.task_id }), true);
+  for (let n = 1; n <= 9; n++) {
+    const key = String(n);
+    await execute('create_task', { prompt: prompt + n }, key);
+    await act(await view(key), 'confirmCreate');
+    await settle();
+    const v = await view(key);
+    if (n <= 8) assert.ok(v.background, key);
+    else assert.ok(v.paused && v.code === 'BUSY' && v.buttons.resume && v.buttons.dismissNotice);
+  }
+  assert.equal(calls.filter(c => c.name === 'wait_task').length, 45);
+});
+
+test('resuming another session wakes one shared background reader with a new foreground window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  let done;
+  const { execute, view, act, cloud, calls } = setup(t, (name, args) =>
+    done ? { ...task, status: 'completed', works: [work] } : task, true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  const second = await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'inspect', 'other');
+  const other = () => cloud.view({ session: 'other', ref: second.task_ref });
+  const v = await other();
+  await cloud.act({ session: 'other', ref: v.task_ref, revision: v.revision, nonce: v.buttons.resume, action: 'resume' });
+  await settle();
+  assert.deepEqual(calls.slice(7).map(c => c.arguments.timeout_sec), [0, 50, 50, 50, 50, 50]);
+  done = true;
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.equal(calls.length, 14);
+  assert.ok((await view()).notice && (await other()).notice);
+  await act(await view(), 'dismissNotice');
+  assert.ok(!(await view()).notice && (await other()).notice);
+});
+
+test('foreground completion stays visible once even without mounted views', async t => {
+  const { execute, view, act, calls, cloud } = setup(t, name => name === 'create_task' ? task :
+    { ...task, status: 'completed', works: [work] }, true);
+  const card = await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  const completed = await view();
+  assert.ok(completed.notice && completed.buttons.dismissNotice);
+  assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [card.task_ref] });
+  await act(completed, 'dismissNotice');
+  assert.ok(!(await view()).notice);
+  await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'second');
+  assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [] });
+  assert.equal((await view()).works[0].title, work.title);
+  assert.equal(calls.filter(x => x.name === 'create_task').length, 1);
+});
+
+test('resume remains busy while an aborted read drains', async t => {
+  let release;
+  const { execute, view, act } = setup(t, (name, args) => name === 'create_task' ? task :
+    release ? { ...task, status: 'completed', works: [work] } :
+      new Promise(resolve => { release = resolve; }));
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  await act(await view(), 'cancelWait');
+  await settle();
+  await act(await view(), 'resume');
+  assert.equal((await view()).busy, true);
+  release(task);
+  await settle();
+  assert.equal((await view()).status, 'completed');
+  assert.ok((await view()).notice);
+});
+
+test('restored refresh respects the new discovery response', async t => {
+  let read = true;
+  const { execute, cloud, calls, act } = setup(t, () => task, true, () => read ? directory() : [{ name: 'create_task' }]);
+  const initial = await execute('wait_task', { task_id: 't1', timeout_sec: 0 });
+  cloud.reset();
+  read = false;
+  const view = () => cloud.view({ session: 's', ref: initial.task_ref });
+  await act(await view(), 'refresh');
+  await settle();
+  assert.equal(calls.length, 1);
+  assert.equal((await view()).tracking, false);
+});
+
+test('independent snapshot on replacement pauses both cards', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { execute, view, act } = setup(t, (name, args) => name === 'create_task' || args.timeout_sec ?
+    task : { ...task, round_id: 'r2' }, true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  const next = await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'check', 'other');
+  assert.equal(next.paused, true);
+  assert.equal((await view()).paused, true);
+});
+
+test('a foreground check gives a single dismissible receipt even without a round', async t => {
+  const { execute, view, act, cloud, calls } = setup(t, () =>
+    ({ ...task, round_id: undefined, status: 'completed', works: [work] }), true);
+  const receipt = await execute('wait_task', { task_id: 't1' });
+  assert.equal(receipt.notice, undefined);
+  const v = await view();
+  assert.equal(v.works[0].title, work.title);
+  assert.ok(v.notice);
+  assert.deepEqual(Object.keys(v.buttons), ['refresh', 'dismissNotice']);
+  await assert.rejects(act(v, 'answer', { nonce: v.buttons.refresh }));
+  await assert.rejects(act(v, 'stop', { nonce: v.buttons.refresh }));
+  await act(v, 'dismissNotice');
+  await execute('wait_task', { task_id: 't1' }, 'later');
+  assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [] });
+  assert.ok(calls.every(c => c.name === 'wait_task'));
+});
+
+test('a slow background response is drained before the resumed check, without racing the new result', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  let resolveOld, oldSignal, count = 0;
+  const { execute, view, act, cloud, calls } = setup(t, (name, args, signal) => {
+    if (name === 'create_task' || args.timeout_sec) return task;
+    if (++count === 1) return task;
+    if (count === 2) {
+      oldSignal = signal;
+      return new Promise(resolve => { resolveOld = resolve; });
+    }
+    return { ...task, status: 'completed', works: [work] };
+  }, true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  const other = await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'second', 'other');
+  const read = () => cloud.view({ session: 'other', ref: other.task_ref });
+  t.mock.timers.tick(30000);
+  await settle();
+  const before = await read();
+  const payload = { action: 'resume', session: 'other', ref: other.task_ref,
+    nonce: before.buttons.resume, revision: before.revision };
+  await cloud.act(payload);
+  await assert.rejects(cloud.act(payload));
+  assert.ok(oldSignal.aborted && (await read()).busy);
+  assert.equal(count, 2);
+  resolveOld({ ...task, status: 'failed' });
+  await settle();
+  assert.equal(count, 3);
+  assert.equal((await read()).works[0].title, work.title);
+  assert.equal((await view()).status, 'completed');
+  t.mock.timers.tick(1900000);
+  await settle();
+  assert.equal(count, 3);
+  assert.equal(calls.filter(c => c.name === 'create_task').length, 1);
+});
+
+test('expired authorization discards the pending brief and dismissal needs no live token', async t => {
+  const { execute, view, act, store, calls, cloud } = setup(t, () => task, true);
+  const pending = await execute('create_task', { prompt });
+  const old = await view();
+  store.peek().authorization.expiresAt = Date.now() - 1;
+  const expired = await view();
+  assert.equal(expired.status, 'login_required');
+  assert.equal(expired.prompt, undefined);
+  assert.equal(expired.confirmUntil, undefined);
+  await assert.rejects(act(old, 'confirmCreate'));
+  const local = { session: 'elsewhere', ref: pending.task_ref, revision: expired.revision,
+    action: 'dismissNotice', nonce: expired.buttons.dismissNotice };
+  await assert.rejects(cloud.act(local));
+  await act(expired, 'dismissNotice');
+  assert.equal((await view()).dockHidden, true);
+  assert.equal(calls.length, 0);
+});
+
+test('dock recovery expires, declines additional selectors and filters replaced grants', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { execute, store, calls, cloud } = setup(t, () => task, true);
+  const card = await execute('create_task', { prompt });
+  const request = { session: 's', dock: true };
+  await assert.rejects(cloud.dock({ ...request, ref: card.task_ref }));
+  const id = store.peek().authorization.connectionId;
+  store.peek().authorization.connectionId = 'another';
+  assert.deepEqual((await cloud.dock(request)).refs, []);
+  store.peek().authorization.connectionId = id;
+  now += 120001;
+  assert.deepEqual((await cloud.dock(request)).refs, [card.task_ref]);
+  now += 900001;
+  assert.deepEqual((await cloud.dock(request)).refs, []);
+  assert.deepEqual(calls, []);
+});
+
+test('foreground readers remain capped even if a third task requests a long wait', async t => {
+  const { execute, calls } = setup(t, (name, args, signal) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')))));
+  const c = new AbortController();
+  const start = id => execute('wait_task', { task_id: id }, id, 's', c.signal);
+  const flights = [start('a'), start('b')];
+  await settle();
+  assert.equal(calls.length, 2);
+  const extra = await start('c');
+  assert.ok(extra.paused && extra.code === 'BUSY');
+  assert.equal(calls.length, 2);
+  c.abort();
+  await Promise.all(flights);
+});
+
+test('background time limit keeps the last transport error during backoff', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 1800000 ? deadline.signal : timeout(ms));
+  let reads = 0;
+  const { execute, act, view } = setup(t, name => {
+    if (name === 'create_task' || ++reads <= 5) return task;
+    throw new Error('offline');
+  });
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.equal(reads, 6);
+  deadline.abort();
+  await settle();
+  const v = await view();
+  assert.equal(v.code, 'NETWORK');
+  assert.ok(v.paused && !v.busy && v.notice && v.buttons.dismissNotice);
+  t.mock.timers.tick(1800000);
+  await settle();
+  assert.equal(reads, 6);
+});
+
+for (const dismiss of [false, true]) {
+  test('a delayed work receipt does not duplicate a notification · dismissed ' + dismiss, async t => {
+    let ready = false;
+    const { cloud, execute, view, act } = setup(t, () => ({
+      ...task, status: 'completed', ...(ready ? { works: [work] } : { works_unavailable: true }),
+    }));
+    const read = call => execute('wait_task', { task_id: 't1', timeout_sec: 0 }, call);
+    await read('call');
+    assert.ok((await view()).notice);
+    if (dismiss) await act(await view(), 'dismissNotice');
+    ready = true;
+    const next = await read('later');
+    assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: dismiss ? [] : [next.task_ref] });
+    assert.equal((await view('later')).works[0].title, work.title);
+    if (!dismiss) await act(await view('later'), 'dismissNotice');
+    await read('again');
+    assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [] });
+  });
+}
+
+test('stopping during a foreground read leaves the stopped receipt on the original card', async t => {
+  const { execute, act, view, cloud, calls } = setup(t, (name, args, signal) => {
+    if (name === 'create_task') return task;
+    if (name === 'stop_task') return { task_id: 't1', round_id: 'r1', stopped: true };
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  }, true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  await act(await view(), 'stop');
+  assert.equal((await view()).status, 'stopped');
+  assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [] });
+  assert.deepEqual(calls.map(c => c.name), ['create_task', 'wait_task', 'stop_task']);
+});
+
+for (const outcome of ['confirmed', 'unconfirmed', 'different round', 'rejected']) {
+  test('background stop response · ' + outcome, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    let stopping = false;
+    const { execute, view, act, cloud, calls } = setup(t, name => {
+      if (name === 'stop_task') {
+        stopping = true;
+        if (outcome === 'rejected') return rpcError(429, 'RATE_LIMIT_EXCEEDED');
+        return rpcError(503, 'CREATION_STOP_UNCONFIRMED');
+      }
+      if (!stopping) return task;
+      if (outcome === 'unconfirmed') throw new Error('offline');
+      return { ...task, status: 'stopped', round_id: outcome === 'different round' ? 'r2' : 'r1' };
+    }, true);
+    await execute('create_task', { prompt });
+    await act(await view(), 'confirmCreate');
+    await settle();
+    const watching = await view();
+    assert.ok(watching.background);
+    await act(watching, 'stop');
+    const v = await view();
+    assert.equal(v.status, outcome === 'rejected' ? 'error' : outcome === 'unconfirmed' ? 'stop_unconfirmed' : 'stopped');
+    if (outcome === 'different round') assert.equal(v.code, 'CREATION_VERSION_CONFLICT');
+    assert.equal(!!v.buttons.dismissNotice, outcome !== 'confirmed');
+    assert.deepEqual((await cloud.dock({ session: 's', dock: true })).refs, outcome === 'confirmed' ? [] : [v.task_ref]);
+    assert.equal(calls.filter(c => c.name === 'stop_task').length, 1);
+  });
+}
+
+test('a background stop only removes the notification for the initiating card', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const { execute, view, act, cloud } = setup(t, name => name === 'stop_task'
+    ? { task_id: 't1', round_id: 'r1', stopped: true } : task, true);
+  await execute('create_task', { prompt });
+  await act(await view(), 'confirmCreate');
+  await settle();
+  const second = await execute('wait_task', { task_id: 't1', timeout_sec: 0 }, 'inspect', 'other');
+  const other = () => cloud.view({ session: 'other', ref: second.task_ref });
+  const v = await other();
+  await cloud.act({ session: 'other', ref: v.task_ref, revision: v.revision, nonce: v.buttons.resume, action: 'resume' });
+  await settle();
+  assert.ok((await other()).background && (await view()).background);
+  await act(await view(), 'stop');
+  await settle();
+  assert.equal((await other()).status, 'stopped');
+  assert.ok((await other()).buttons.dismissNotice);
+  assert.deepEqual(await cloud.dock({ session: 'other', dock: true }), { refs: [v.task_ref] });
+  assert.deepEqual(await cloud.dock({ session: 's', dock: true }), { refs: [] });
 });

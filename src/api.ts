@@ -28,6 +28,7 @@ export interface Connection {
   fixed: boolean;
   id: string;
   scopes: Scope[];
+  scopesKnown?: boolean;
 }
 
 export interface WhoamiResult {
@@ -84,7 +85,8 @@ export class DongleyaApi {
     }
     this.fixed = undefined;
     const auth = await this.auth.connection();
-    return { token: auth.accessToken, fixed: false, id: auth.connectionId, scopes: auth.optionalScopes ?? [] };
+    return { token: auth.accessToken, fixed: false, id: auth.connectionId,
+      scopes: auth.optionalScopes ?? [], scopesKnown: auth.optionalScopes !== undefined };
   }
 
   async handleUnauthorized(token: string, fixed: boolean): Promise<never> {
@@ -199,7 +201,7 @@ export class DongleyaApi {
     });
     if (!info?.user) throw new DongleyaApiError('账号信息无效。', 502);
     if (!connection.fixed) await this.auth.sync(connection.token, info.user, info.scope);
-    else this.fixed = { ...connection, scopes: parseScopes(info.scope) };
+    else this.fixed = { ...connection, scopes: parseScopes(info.scope), scopesKnown: typeof info.scope === 'string' };
     return info;
   }
 

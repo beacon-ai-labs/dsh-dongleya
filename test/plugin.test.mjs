@@ -123,6 +123,13 @@ test('lib/index.js registers all 14 tools, dly-html skill, and runs audit + logi
     const auditRes = await mock.registeredTools.get('dongleya_audit_html').execute({}, { agent: undefined });
     assert.equal(auditRes.ok, true);
     assert.equal(auditRes.title, '测试太阳系');
+    const audit = mock.registeredTools.get('dongleya_audit_html');
+    assert.equal(audit.parameters.properties.offer_save.type, 'boolean');
+    const render = (args, value = auditRes) => audit.output.render(args, value)[0].text;
+    assert.match(render({}), /静态检查未运行页面.*390×844.*1440×810/);
+    assert.doesNotMatch(render({}), /local_ready/);
+    assert.match(render({ offer_save: true }), /当前未上传。[\s\S]*local_ready/);
+    assert.doesNotMatch(render({ offer_save: true }, { ...auditRes, ok: false }), /local_ready/);
 
     // 未登录时 dongleya_upload_work 返回 login_required 授权卡数据。
     const uploadBlocked = await mock.registeredTools.get('dongleya_upload_work').execute({}, { agent: undefined });
@@ -163,6 +170,8 @@ test('wait receipts use only the validated work URL even when the generated repl
     const value = await tool.execute(args, { agent: { session: { id: 'session' } }, callId: randomUUID() });
     assert.equal(value.status, 'completed');
     const rendered = tool.output.render(args, value)[0].text;
+    if (batch[0] === work) assert.match(rendered.split('\n')[0], /创作已完成.*作品名称/);
+    if (!batch.length) assert.doesNotMatch(rendered, /保存为草稿/);
     assert.equal(rendered.includes(wrong), false);
     assert.equal(rendered.includes('/creations/other/'), false);
     assert.equal(rendered.includes(url), batch[0] === work);
@@ -388,9 +397,8 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
   const session = 'session';
   const execute = (args, callId) =>
     registeredTools.get('dongleya_create_task').execute(args, { agent: { session: { id: session } }, callId });
-  const original = execute({ prompt: 'Example' }, 'initial');
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 10));
-  await pause();
+  const original = await execute({ prompt: 'Example' }, 'initial');
+  assert.equal(original.status, 'pending_confirmation');
   const card = await post('creation/view', { session, call: 'initial' });
   assert.equal(card.status, 'pending_confirmation');
   assert.equal(requests.length, 0);
@@ -401,9 +409,8 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
     revision: card.revision,
     nonce: card.buttons.confirmCreate,
   });
-  const blocked = await original;
-  assert.equal(blocked.status, 'scope_required');
   const v = await post('creation/view', { session, call: 'initial' });
+  assert.equal(v.status, 'scope_required');
   const challenge = await post('login', {
     action: 'start',
     session,
@@ -435,9 +442,9 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
   const checked = await post('login', { action: 'check', attempt_id: challenge.attempt_id });
   assert.deepEqual(checked.scopes, ['creation:write', 'creation:read']);
   assert.equal(ctx.credentials.peek().authorization.accessToken, fresh.accessToken);
-  const retry = execute({ retry_ref: blocked.retry_ref }, 'retry');
-  await pause();
-  const again = await post('creation/view', { session, call: 'retry' });
+  const again = await post('creation/view', { session, call: 'initial' });
+  assert.equal(again.task_ref, original.task_ref);
+  assert.notEqual(again.buttons.confirmCreate, card.buttons.confirmCreate);
   assert.equal(again.prompt, 'Example');
   assert.equal(again.status, 'pending_confirmation');
   await post('creation/act', {
@@ -447,7 +454,7 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
     revision: again.revision,
     nonce: again.buttons.dismiss,
   });
-  assert.equal((await retry).status, 'cancelled');
+  assert.equal((await post('creation/view', { session, call: 'initial' })).status, 'cancelled');
   assert.deepEqual(requests, ['create_task']);
 });
 
@@ -563,6 +570,12 @@ test('route the creative brief to the cloud and point questions to the live card
   apply(ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
   assert.match(routing, /needs_input.*latest status/);
   assert.match(routing, /creative brief/);
+  assert.match(routing, /names Dongleya.*prefer dongleya_create_task/);
+  assert.match(routing, /Explicit local, offline or editable HTML requests take priority/);
+  assert.match(routing, /390x844 then 1440x810 by default/);
+  assert.match(routing, /offer_save=true.*Upload only on request/);
+  assert.match(routing, /explicitly report completion.*published=false/);
+  assert.doesNotMatch(routing, /Default to local creation/);
   assert.match(registeredTools.get('dongleya_create_task').parameters.properties.prompt.description, /用懂了鸭/);
   for (const name of ['dongleya_create_task', 'dongleya_wait_task']) {
     const tool = registeredTools.get(name);
@@ -620,4 +633,57 @@ test('settings offer all five optional scopes at first sign-in and when adding p
     await assert.rejects(startSettingsLogin(site, invalid));
   }
   assert.equal(requests.length, 0);
+});
+
+test('a connected host gets an immediate end_turn and a separate owner confirmation', async t => {
+  const { credentials, stored } = await import('./cloud-fixtures.mjs');
+  const { ctx, registeredTools, registeredFetchHandlers } = createMockCtx('.');
+  ctx.credentials = credentials({ authorization: stored() });
+  apply(ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    const { id, method, params } = JSON.parse(init.body);
+    if (method === 'tools/list') return Response.json({ jsonrpc: '2.0', id,
+      result: { tools: [{ name: 'create_task' }, { name: 'wait_task' }] } });
+    writes.push(params.name);
+    const status = params.name === 'create_task' ? 'submitted' : writes.length === 2 ? 'running' : 'completed';
+    return Response.json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text',
+      text: JSON.stringify({ task_id: 't1', round_id: 'r1', status, works: [] }) }] } });
+  });
+  const tool = registeredTools.get('dongleya_create_task');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 500);
+  const result = await tool.execute({ prompt: '用懂了鸭帮我做一份《月相变化》的交互模拟' },
+    { agent: { session: { id: 's' } }, callId: 'first', signal: ctrl.signal });
+  clearTimeout(timer);
+  assert.equal(result.status, 'pending_confirmation');
+  assert.equal(result.next_action, 'end_turn');
+  assert.match(tool.output.render({}, result)[0].text.split('\n')[0], /尚未开始生成.*确认并生成/);
+  assert.doesNotMatch(JSON.stringify(result), /月相|nonce|buttons/);
+  ctrl.abort();
+  const post = async (path, data) => {
+    const handler = registeredFetchHandlers.find(h => h.path.endsWith('/' + path));
+    return handler.fetch(new Request('http://dsh.internal' + handler.path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ session: 's', ref: result.task_ref, ...data }),
+    }));
+  };
+  const view = async () => (await post('view')).json();
+  const discover = async session => (await post('view', { session, dock: true, ref: undefined })).json();
+  assert.deepEqual(await discover('other'), { refs: [] });
+  assert.deepEqual(await discover('s'), { refs: [result.task_ref] });
+  const v = await view();
+  assert.equal(v.prompt, '做一份《月相变化》的交互模拟');
+  assert.deepEqual(writes, []);
+  const click = () => post('act', { action: 'confirmCreate', nonce: v.buttons.confirmCreate, revision: v.revision });
+  assert.deepEqual((await Promise.all([click(), click()])).map(r => r.status).sort(), [200, 410]);
+  for (let n = 0; n < 20 && (await view()).busy; n++) await new Promise(resolve => setTimeout(resolve, 5));
+  const done = await view();
+  assert.equal(done.status, 'completed');
+  assert.ok(done.notice);
+  assert.deepEqual(await discover('s'), { refs: [result.task_ref] });
+  assert.equal((await post('act', { action: 'dismissNotice', revision: done.revision,
+    nonce: done.buttons.dismissNotice })).status, 200);
+  assert.deepEqual(await discover('s'), { refs: [] });
+  assert.deepEqual(writes, ['create_task', 'wait_task', 'wait_task']);
 });

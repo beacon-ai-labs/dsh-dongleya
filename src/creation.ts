@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
+import timers, { setTimeout as sleep } from 'node:timers/promises';
 import {
-  FixedTokenRejected, LoginRequired, UnresolvedSubmission,
+  FixedTokenRejected, LoginAttemptError, LoginRequired, ProfileUnavailable, UnresolvedSubmission,
   finishedTask, recoveryMs, unresolved, type Activity,
 } from './auth';
 import type { Connection, DongleyaApi } from './api';
-import { answers, check, keys, parameters, type Action, type Fields, type Result, type View } from './cloud';
+import { answers, atComposer, check, keys, parameters, type Action, type Fields, type Result, type View } from './cloud';
 import { CreationMcp, CloudError } from './mcp';
-import { contentModes, toolScopes, type RpcTool, type CloudTool } from './scopes';
+import { contentModes, parseScopes, toolScopes, type Scope, type RpcTool, type CloudTool } from './scopes';
 
 interface Card {
   session: string;
@@ -30,7 +30,15 @@ interface Card {
   reservation?: { ref: string; digest: string; until: number };
   observed?: number;
   issued?: { expires: number; buttons: View['buttons'] };
-  decide?: (yes: boolean) => void;
+  autoTrack?: boolean;
+  background?: boolean;
+  notice?: boolean;
+  dockHidden?: boolean;
+  notifiedRound?: string;
+  verificationAttempt?: string;
+  loginAttempt?: string;
+  loginIssue?: string;
+  connecting?: Promise<void>;
   cancel?: () => void;
   acceptedAsk?: string;
   answers?: { origin: { round: string; ref: string }; rows: NonNullable<View['answerHistory']>[number] }[];
@@ -38,6 +46,8 @@ interface Card {
   cooldown?: number;
 }
 interface Flight {
+  phase: 'snapshot' | 'foreground' | 'background';
+  wake?: AbortController;
   controller: AbortController;
   subscribers: Set<Card>;
   done: Promise<void>;
@@ -125,25 +135,24 @@ function publicView(card: Card): View {
     questions: undefined,
     text: undefined,
     progress: undefined,
-    hint:
-      v.unresolved || v.status === 'outcome_unknown'
-        ? '请核对原请求，勿重新发起。'
-        : v.status === 'confirmation_expired'
-          ? '原请求未提交，可在卡片恢复确认。'
-          : v.result_kind === 'text'
-            ? '本轮仅有文字，请在卡片查看。'
-            : v.result_kind === 'unavailable'
-              ? '请稍后查询原任务，不要重新生成。'
-              : undefined,
-    next_action:
-      v.tool === 'create_task' &&
-      (active(v) || v.status === 'completed') &&
-      v.tracking &&
-      !v.questions &&
-      !v.paused
-        ? 'wait'
-        : 'end_turn',
+    hint: cardHint(card),
+    next_action: 'end_turn',
   };
+}
+
+function cardHint(card: Card) {
+  const v = card.view;
+  if (v.status === 'pending_confirmation')
+    return '等你确认，尚未开始生成。请在懂了鸭卡片核对需求和积分提示，点击「确认并生成」。无需回复。';
+  if (v.tool === 'create_task' && !v.unresolved && !v.fixed && card.intent && !card.intent.task_id &&
+      ['login_required', 'scope_required'].includes(v.status))
+    return '尚未开始生成。请在懂了鸭卡片连接账号并授权云端创作，回到原卡核对需求并确认。无需回复或重发。';
+  if (v.unresolved || v.status === 'outcome_unknown') return '请核对原请求，勿重新发起。';
+  if (v.status === 'confirmation_expired') return '原请求未提交，可在卡片恢复确认。';
+  if (v.status === 'completed' && v.works?.length && !v.works_unavailable)
+    return '创作已完成。请告知用户作品名称，按回执说明是否为草稿，在卡片打开作品。';
+  if (v.result_kind === 'text') return '本轮仅有文字，请在卡片查看。';
+  if (v.result_kind === 'unavailable') return '请稍后查询原任务，不要重新生成。';
 }
 
 export class Creation {
@@ -163,7 +172,7 @@ export class Creation {
     this.timer = setInterval(() => {
       for (const [ref, card] of this.cards) {
         if (card.expires <= Date.now()) card.intent = undefined;
-        if (!card.view.busy && !card.decide && Date.now() - card.view.updated > 3600000)
+        if (!card.view.busy && Date.now() - card.view.updated > 3600000)
           this.cards.delete(ref);
       }
     }, 15000);
@@ -172,9 +181,10 @@ export class Creation {
 
   reset() {
     this.mcp.clear();
+    for (const flight of this.flights.values()) flight.controller.abort();
+    this.flights.clear();
     for (const card of this.cards.values()) {
       clearTimeout(card.timer);
-      card.decide?.(false);
       card.cancel?.();
       card.intent = undefined;
     }
@@ -264,21 +274,24 @@ export class Creation {
                 ((c.call && c.call === data.call) || c.reverseLookup?.has(String(data.call))),
             );
     check(card && card.session === data.session);
-    if (card.connection && card.view.status !== 'login_required' && card.view.code !== 'FIXED_TOKEN') {
+    if (card.connection && !card.loginAttempt && card.view.status !== 'login_required' && card.view.code !== 'FIXED_TOKEN') {
       try {
         await this.bind(card);
       } catch (err) {
-        const uncertain = card.view.status === 'outcome_unknown' || card.view.unresolved;
-        if (!(err instanceof LoginRequired) || !uncertain) throw err;
-        this.requireLogin(card);
+        const uncertain = card.view.status === 'outcome_unknown' || !!card.view.unresolved;
+        if (!(err instanceof LoginRequired) || card.view.busy ||
+            (!uncertain && !['pending_confirmation', 'confirmation_expired', 'scope_required'].includes(card.view.status)))
+          throw err;
+        this.requireLogin(card, uncertain);
       }
     }
     // A previous tool call may point at an older view of this session's task.
     if (
       card.view.task_id &&
       (card.view.round_id || missingRound(card.view)) &&
-      !card.decide &&
       !card.view.busy &&
+      !card.view.paused &&
+      !card.notice &&
       ![
         'login_required',
         'scope_required',
@@ -295,7 +308,6 @@ export class Creation {
             other.session === card.session &&
             taskKey(other) === taskKey(card) &&
             (other.view.round_id || missingRound(other.view)) &&
-            !other.decide &&
             ![
               'login_required',
               'scope_required',
@@ -311,15 +323,17 @@ export class Creation {
     return card;
   }
 
-  private requireLogin(card: Card) {
+  private requireLogin(card: Card, uncertain = true) {
     // The old grant is gone. Never expose its task details or replay its write under another grant.
+    clearTimeout(card.timer);
+    card.confirmUntil = undefined;
     card.intent = undefined;
     card.connection = undefined;
     card.answers = undefined;
     card.reservation = undefined;
     const { schemaVersion, kind, base_url, tool, task_ref, revision, updated } = card.view;
     card.view = { schemaVersion, kind, base_url, tool, task_ref, revision, updated, status: 'login_required' };
-    patch(card, { unresolved: true, required: 'creation:write' });
+    patch(card, { unresolved: uncertain || undefined, required: uncertain || !card.key ? 'creation:write' : 'creation:read' });
   }
 
   private expire(card: Card) {
@@ -328,10 +342,10 @@ export class Creation {
     clearTimeout(card.timer);
     card.confirmUntil = undefined;
     patch(card, { status: 'confirmation_expired' });
-    card.decide?.(false);
   }
 
   private arm(card: Card) {
+    card.dockHidden = undefined;
     clearTimeout(card.timer);
     card.confirmUntil = Date.now() + 120000;
     card.expires = card.confirmUntil + recoveryMs;
@@ -342,15 +356,29 @@ export class Creation {
       else this.expire(card);
     };
     card.timer = setTimeout(onTimeout, 120000).unref();
-    patch(card, { status: 'pending_confirmation', code: undefined });
+    patch(card, { status: 'pending_confirmation', required: undefined, code: undefined });
   }
 
   private available(card: Card): Action[] {
+    const controls = this.controls(card);
+    const v = card.view;
+    const dismissible = card.notice || v.unresolved || v.status === 'outcome_unknown' ||
+      (v.status === 'error' && (controls.includes('restore') || card.verificationAttempt)) ||
+      (!v.fixed && ['login_required', 'scope_required'].includes(v.status));
+    if (this.current() && !v.busy && !card.loginAttempt && !card.dockHidden && dismissible)
+      controls.push('dismissNotice');
+    return controls;
+  }
+
+  private controls(card: Card): Action[] {
     const v = card.view;
     if (!this.current() || (v.status === 'checking' && !v.busy)) return [];
     const canStop =
       v.round_id && ['running', 'submitted'].includes(v.status) && card.tools?.includes('stop_task');
+    if (card.loginAttempt) return [];
     if (v.busy) return card.cancel ? ['cancelWait', ...(canStop ? ['stop' as const] : [])] : [];
+    if (card.verificationAttempt)
+      return card.expires > Date.now() && card.intent ? ['verifyLogin'] : [];
     if (v.status === 'tasks' || v.status === 'works') {
       const actions: Action[] = [];
       if (v.tasks?.length || v.works?.some((w) => w.task_id)) actions.push('openTask');
@@ -370,7 +398,7 @@ export class Creation {
         return ['edit', 'dismiss'];
       return ['confirmCreate', 'edit', 'dismiss'];
     }
-    if (v.status === 'acknowledged') return [];
+    if (['acknowledged', 'linkedCloud', 'connectedCheck'].includes(v.status)) return [];
     if (v.status === 'outcome_unknown') {
       const allowed: Action[] = v.task_id ? ['refresh'] : [];
       if (
@@ -422,8 +450,53 @@ export class Creation {
     }
   }
 
+  // No archived tasks, prompts or capabilities are returned by session discovery.
+  async dock(data: Fields) {
+    keys(data, ['session', 'dock']);
+    const session = data.session;
+    check(this.current() && data.dock === true && typeof session === 'string' && session);
+    const candidates = [...this.cards.values()].filter(card => card.session === session &&
+      !card.restored && !card.dockHidden && Date.now() - card.view.updated <= 3600000);
+    const connection = candidates.some(card => card.connection)
+      ? await this.api.snapshot().catch(() => undefined) : undefined;
+    check(this.current());
+    const refs: string[] = [];
+    for (const card of candidates) {
+      if (this.cards.get(card.view.task_ref) !== card) continue;
+      if (card.connection && !card.loginAttempt && card.view.status !== 'login_required' &&
+          card.connection !== connection?.id && (connection || card.view.busy)) continue;
+      this.expire(card);
+      const buttons = Object.fromEntries(this.available(card).map(name => [name, 'available']));
+      if (atComposer({ ...card.view, notice: card.notice, dockHidden: card.dockHidden, buttons }))
+        refs.push(card.view.task_ref);
+    }
+    return { refs };
+  }
+
+  // A login from settings or another card cannot inherit this brief or the previous grant's data.
+  private closeUnbound(card: Card) {
+    const { schemaVersion, kind, base_url, tool, task_ref, revision, updated, unresolved, task_id } = card.view;
+    const review = unresolved || task_id || card.key || card.reservation;
+    card.intent = card.answers = card.loginIssue = card.connection = undefined;
+    card.notice = undefined;
+    card.view = { schemaVersion, kind, base_url, tool, task_ref, revision, updated,
+      status: review ? 'connectedCheck' : 'linkedCloud' };
+    patch(card, {});
+  }
+
   async view(data: Fields): Promise<View> {
     const card = await this.lookup(data);
+    if (card.loginAttempt) {
+      card.connecting ??= this.finishLogin(card, card.loginAttempt).finally(() => { card.connecting = undefined; });
+      await card.connecting;
+      check(this.current() && this.cards.get(card.view.task_ref) === card);
+    }
+    if (card.view.status === 'login_required' && !card.loginAttempt && !card.view.busy) {
+      const old = card.view;
+      const connected = this.api.usesFixedToken || await this.api.auth.readStored();
+      check(this.current() && this.cards.get(old.task_ref) === card);
+      if (connected && old === card.view) this.closeUnbound(card);
+    }
     this.expire(card);
     if (card.cooldown && card.cooldown <= Date.now()) {
       card.cooldown = undefined;
@@ -459,6 +532,11 @@ export class Creation {
     const log = this.answerOwner(card)?.answers;
     return {
       ...card.view,
+      background: card.background,
+      notice: card.notice,
+      dockHidden: card.dockHidden,
+      loginAttempt: card.loginAttempt,
+      loginIssue: card.loginIssue,
       historyOnly: card.restored,
       answerHistory: log?.map((entry) => entry.rows),
       answerOrigins: log?.map((entry) => entry.origin),
@@ -490,13 +568,105 @@ export class Creation {
     patch(card, {});
   }
 
-  async authorize(data: Fields) {
+  async authorize<T extends { status: string; attempt_id?: string }>(
+    data: Fields,
+    start: (options: { ownerRef: string; expected?: string; required?: Scope }) => Promise<T>,
+  ) {
     const card = await this.lookup(data);
     this.consume(card, data, 'authorize');
-    return {
-      expected: card.connection,
-      required: card.view.status === 'scope_required' ? card.view.required : undefined,
-    };
+    const ownerRef = card.view.task_ref;
+    card.loginIssue = card.dockHidden = card.notice = undefined;
+    patch(card, { busy: true });
+    try {
+      const challenge = await start({
+        ownerRef,
+        expected: card.view.status === 'scope_required' ? card.connection : undefined,
+        required: card.view.status === 'scope_required' ? card.view.required : undefined,
+      });
+      check(challenge.attempt_id && this.current() && this.cards.get(ownerRef) === card);
+      card.loginAttempt = challenge.attempt_id;
+      return challenge;
+    } catch (err) {
+      if (err instanceof LoginAttemptError && err.code === 'connection_changed' &&
+          card.view.status === 'login_required') this.closeUnbound(card);
+      throw err;
+    } finally {
+      patch(card, { busy: false });
+    }
+  }
+
+  private async finishLogin(card: Card, attempt: string) {
+    let grant;
+    try {
+      grant = await this.api.auth.cardGrant(attempt);
+      if (!grant) return;
+    } catch (err) {
+      card.loginAttempt = undefined;
+      card.loginIssue = err instanceof LoginAttemptError ? err.code : 'login_incomplete';
+      if (card.loginIssue === 'connection_changed' || card.view.code === 'verificationUnavailable') {
+        card.notice = true;
+        card.intent = undefined;
+        patch(card, { status: 'error', code: 'CONNECTION_CHANGED' });
+      } else patch(card, {});
+      return;
+    }
+    patch(card, { busy: true });
+    const v = card.view;
+    const intent = card.intent;
+    const fresh = (v.status === 'scope_required' || !card.connection) && v.tool === 'create_task' && intent && !intent.task_id && !intent.answers &&
+      !v.task_id && !v.unresolved && !card.key && !card.reservation && !card.restored;
+    try {
+      const c = await this.api.snapshot();
+      check(!c.fixed && c.id === grant.connectionId && this.current());
+      const info = await this.api.auth.profile(grant);
+      if (!grant.user?.displayId?.trim() || grant.user.displayId !== info.user.displayId)
+        throw new LoginAttemptError('identity_changed');
+      const granted = parseScopes(info.scope);
+      const required = v.required ?? toolScopes[v.tool];
+      c.scopes = c.scopes.filter(scope => granted.includes(scope));
+      await this.api.auth.sync(c.token, info.user, c.scopes.join(' '));
+      const allowed = c.scopes.includes(required);
+      const tools = fresh && allowed ? await this.mcp.list(c, undefined, true) : [];
+      const current = await this.api.auth.cardGrant(attempt);
+      check(this.current() && this.cards.get(v.task_ref) === card && current?.connectionId === c.id &&
+        (await this.api.snapshot()).id === c.id && card.view === v);
+      card.connection = c.id;
+      // Never migrate task details, submissions or answers across a grant rotation.
+      const { schemaVersion, kind, base_url, tool, task_ref, revision, updated } = v;
+      card.view = { schemaVersion, kind, base_url, tool, task_ref, revision, updated, status: 'linkedCloud' };
+      card.answers = undefined;
+      if (!fresh || card.expires <= Date.now() || card.intent !== intent) {
+        card.intent = undefined;
+        patch(card, { status: v.unresolved || v.task_id || card.key ? 'connectedCheck' : 'linkedCloud' });
+      } else if (!allowed) {
+        patch(card, { status: 'scope_required', required });
+      } else if (!tools.includes('create_task')) {
+        card.intent = undefined;
+        card.notice = true;
+        patch(card, { status: 'error', code: 'TOOL_UNAVAILABLE' });
+      } else {
+        card.tools = tools;
+        card.modes = this.mcp.modes(c);
+        patch(card, { tracking: tools.includes('wait_task') });
+        this.arm(card);
+      }
+    } catch (err) {
+      const transient = err instanceof ProfileUnavailable || (err instanceof CloudError &&
+        (['NETWORK', 'TIMEOUT'].includes(err.code) || err.httpStatus === 429 || (err.httpStatus ?? 0) >= 500));
+      card.connection = undefined;
+      const { schemaVersion, kind, base_url, tool, task_ref, revision, updated } = v;
+      card.view = { schemaVersion, kind, base_url, tool, task_ref, revision, updated, status: 'error' };
+      if (transient && fresh && card.intent === intent && card.expires > Date.now()) {
+        card.verificationAttempt = attempt;
+        patch(card, { code: 'verificationUnavailable' });
+      } else {
+        card.intent = undefined;
+        card.notice = true;
+        patch(card, { code: 'loginVerificationFailed' });
+      }
+    } finally {
+      card.loginAttempt = undefined;
+    }
   }
 
   async act(data: Fields) {
@@ -511,11 +681,27 @@ export class Creation {
       ...(data.action === 'edit' ? ['prompt', 'content_mode'] : []),
       ...(data.action === 'openTask' ? ['task_id'] : []),
     ]);
-    const card = await this.lookup(data);
     const action = data.action as Action;
     check(action !== 'authorize');
+    if (action === 'dismissNotice' || action === 'verifyLogin') {
+      // These local actions must work after revocation. Never acknowledge a write or switch grants here.
+      const local = this.cards.get(String(data.ref));
+      check(local && local.session && local.session === data.session);
+      this.consume(local, data, action);
+      local.notice = undefined;
+      local.dockHidden = action === 'dismissNotice' || undefined;
+      if (action === 'verifyLogin') {
+        check(local.verificationAttempt && local.intent && !local.key && !local.view.unresolved);
+        local.loginAttempt = local.verificationAttempt;
+        local.verificationAttempt = undefined;
+        await this.view({ session: local.session, ref: data.ref });
+      }
+      return { ok: true };
+    }
+    const card = await this.lookup(data);
     const c = await this.bind(card);
     this.consume(card, data, action);
+    card.notice = card.dockHidden = undefined;
     if (action === 'acknowledge') {
       const reservation = card.reservation;
       check(data.verified === true && reservation && Date.now() >= reservation.until);
@@ -549,7 +735,6 @@ export class Creation {
               card.session,
               '',
               new AbortController().signal,
-              false,
               c.id,
             )
           : await this.execute(
@@ -558,7 +743,6 @@ export class Creation {
               card.session,
               '',
               new AbortController().signal,
-              false,
               c.id,
             );
       return { ok: true, task_ref: next.task_ref };
@@ -583,11 +767,9 @@ export class Creation {
       card.confirmUntil = undefined;
     }
     if (action === 'dismiss') {
-      card.decide?.(false);
       patch(card, { status: 'cancelled' });
       card.intent = undefined;
     } else if (action === 'cancelWait') card.cancel?.();
-    else if (action === 'confirmCreate' && card.decide) card.decide(true);
     else {
       const v = card.view;
       if (action === 'refresh' && v.status === 'outcome_unknown') {
@@ -610,7 +792,13 @@ export class Creation {
         } finally {
           this.answering.delete(key);
         }
-      } else if (action === 'stop') await this.stop(card, c);
+      } else if (action === 'stop') {
+        await this.stop(card, c);
+        // Draining a shared background reader can raise a notice on every subscriber.
+        // Only the initiating card has already shown the user this stop action.
+        if (card.view.status === 'stopped' && card.view.round_id === v.round_id && !card.view.code)
+          card.notice = undefined;
+      }
       if (
         action === 'refresh' ||
         action === 'resume' ||
@@ -625,39 +813,23 @@ export class Creation {
           card.tools = await this.mcp.list(c);
           await this.bind(card);
           patch(card, { tracking: card.tools.includes('wait_task') });
+          if (!card.view.tracking) {
+            card.restored = false;
+            failure(card, this.missing(c, 'wait_task', card.tools));
+            return { ok: true };
+          }
         }
         card.restored = false;
         void this.wait(
           card,
           c,
-          action === 'refresh' || (action !== 'resume' && card.view.status !== 'running') ? 0 : 50,
+          action === 'refresh' || (action !== 'resume' && !['running', 'submitted'].includes(card.view.status)) ? 0 : 50,
           undefined,
-          action === 'resume',
-        ).catch(() => failure(card, undefined));
+          action === 'resume' || card.view.status === 'submitted',
+        ).catch(err => failure(card, err));
       }
     }
     return { ok: true };
-  }
-
-  private confirm(card: Card, signal: AbortSignal) {
-    this.arm(card);
-    return new Promise<boolean>((resolve) => {
-      const abort = () => decide(false);
-      const decide = (yes: boolean) => {
-        clearTimeout(card.timer);
-        card.confirmUntil = undefined;
-        signal.removeEventListener('abort', abort);
-        card.decide = undefined;
-        if (card.view.status !== 'confirmation_expired') {
-          if (!yes) card.intent = undefined;
-          patch(card, { status: yes ? 'submitting' : 'cancelled', busy: yes });
-        }
-        resolve(yes);
-      };
-      card.decide = decide;
-      if (signal.aborted) abort();
-      else signal.addEventListener('abort', abort, { once: true });
-    });
   }
 
   async execute(
@@ -666,7 +838,6 @@ export class Creation {
     session: string,
     call: string,
     signal: AbortSignal,
-    blocking = true,
     expectedConnection?: string,
   ) {
     const card = this.newCard(tool, session, call);
@@ -686,29 +857,20 @@ export class Creation {
       if (tool === 'list_tasks') card.filter = args;
       if (tool === 'list_works') card.query = args.query as string | undefined;
       if (tool === 'create_task' && !session) throw new CloudError('SESSION_REQUIRED');
-      let retry: Card | undefined;
       if (args.retry_ref) {
-        retry = this.cards.get(String(args.retry_ref));
-        check(
-          retry &&
-            retry.session === session &&
-            !retry.view.unresolved &&
-            retry.intent &&
-            retry.expires > Date.now() &&
-            ['login_required', 'scope_required', 'outcome_unknown'].includes(retry.view.status),
-        );
-        args = retry.intent;
-        if (retry.view.status !== 'outcome_unknown') retry.intent = undefined;
+        // A reference can only reopen its own live card, never move a brief to another grant.
+        const original = this.cards.get(String(args.retry_ref));
+        check(original && original.session === session);
+        this.expire(original);
+        check(original.intent && !original.view.unresolved &&
+          original.expires > Date.now() && !original.intent.answers &&
+          ['login_required', 'scope_required', 'pending_confirmation', 'confirmation_expired', 'outcome_unknown'].includes(original.view.status));
+        if (original.connection && !original.loginAttempt) await this.bind(original);
+        this.cards.delete(card.view.task_ref);
+        (original.reverseLookup ??= new Set()).add(call);
+        return publicView(original);
       }
-      if (tool === 'create_task') {
-        if (retry?.view.status === 'outcome_unknown') {
-          await this.bind(retry);
-          this.cards.delete(card.view.task_ref);
-          (retry.reverseLookup ??= new Set()).add(call);
-          return publicView(retry);
-        }
-        card.intent = args;
-      }
+      if (tool === 'create_task') card.intent = args;
       const c = await this.api.snapshot();
       check(this.current());
       if (expectedConnection && c.id !== expectedConnection) throw new CloudError('CONNECTION_CHANGED');
@@ -735,7 +897,6 @@ export class Creation {
           return publicView(card);
         }
       }
-      if (retry) check(!args.answers && (!args.task_id || !retry.connection || retry.connection === c.id));
       if (args.task_id) {
         const conflicting = [...this.cards.values()].some(
           (existing) =>
@@ -818,11 +979,20 @@ export class Creation {
       if (tools && !tools.includes(tool)) throw this.missing(c, tool, tools);
       if (tool === 'create_task') {
         if (args.task_id) await this.checkRevision(card, c, String(args.task_id));
-        if (!tools && args.content_mode) throw new CloudError('SERVICE_UNAVAILABLE');
+        if (!tools) throw new CloudError('SERVICE_UNAVAILABLE');
         if (args.content_mode && !card.modes.includes(String(args.content_mode)))
           throw new CloudError('UNSUPPORTED_MODE');
-        if (!blocking) this.arm(card);
-        else if (await this.confirm(card, signal)) await this.submit(card, c, card.intent!);
+        signal.throwIfAborted();
+        // Concurrent tools can finish discovery in either order. Keep one live approval and its deadline.
+        const pending = !args.task_id && [...this.cards.values()].find(other =>
+          other.session === session && other.connection === c.id && other.view.status === 'pending_confirmation' &&
+          other.intent && hash(other.intent) === hash(args) && (other.confirmUntil ?? 0) > Date.now());
+        if (pending) {
+          this.cards.delete(card.view.task_ref);
+          (pending.reverseLookup ??= new Set()).add(call);
+          return publicView(pending);
+        }
+        this.arm(card);
       } else if (tool === 'list_tasks' && !tools) {
         throw new CloudError('SERVICE_UNAVAILABLE');
       } else if (tool === 'wait_task') await this.wait(card, c, Number(args.timeout_sec), signal);
@@ -839,6 +1009,16 @@ export class Creation {
       }
     } catch (err) {
       failure(card, err);
+      if (card.view.status === 'login_required' && card.intent && !card.intent.task_id && !card.connection) {
+        const previous = [...this.cards.values()].find(other => other !== card && other.session === session &&
+          !other.connection && other.view.status === 'login_required' && other.intent &&
+          !other.key && !other.view.unresolved && other.expires > Date.now() && hash(other.intent) === hash(card.intent!));
+        if (previous) {
+          this.cards.delete(card.view.task_ref);
+          (previous.reverseLookup ??= new Set()).add(call);
+          return publicView(previous);
+        }
+      }
       if (card.view.status === 'error') card.intent = undefined;
     }
     return publicView(card);
@@ -897,6 +1077,8 @@ export class Creation {
     this.writes.add(key);
     patch(card, { busy: true });
     try {
+      card.tools = await this.mcp.list(c, undefined, true);
+      if (!card.tools.includes('wait_task')) throw this.missing(c, 'wait_task', card.tools);
       const latest = await this.mcp.call(c, 'wait_task', { task_id: v.task_id, timeout_sec: 0 });
       if (
         !latest.round_id ||
@@ -962,14 +1144,18 @@ export class Creation {
             ['submitting', 'outcome_unknown'].includes(other.view.status),
         );
         if (duplicate) throw new CloudError('CHECK_ORIGINAL');
+        const tools = args.answers ? card.tools! : await this.mcp.list(c, undefined, true);
+        const method = args.answers && card.tools?.includes('reply_task') ? 'reply_task' : 'create_task';
+        if (!tools.includes(method)) throw this.missing(c, 'create_task', tools);
+        card.tools = tools;
         if (card.revisionRound) await this.checkRevision(card, c, String(args.task_id));
+        patch(card, { tracking: tools.includes('wait_task') });
         if (args.content_mode) {
-          await this.mcp.list(c);
           card.modes = this.mcp.modes(c);
           if (!card.modes.includes(String(args.content_mode)))
             throw new CloudError('UNSUPPORTED_MODE');
         }
-        card.method = args.answers && card.tools?.includes('reply_task') ? 'reply_task' : 'create_task';
+        card.method = method;
       }
       if (retry) check(card.key && card.method && digest === card.digest && card.expires > Date.now());
       else {
@@ -979,9 +1165,9 @@ export class Creation {
         card.expires = Date.now() + recoveryMs;
       }
       await this.remember(card);
-      await this.bind(card);
+      const current = await this.bind(card);
       sent = true;
-      const accepted = await this.mcp.call(c, card.method!, { ...args, idempotency_key: card.key });
+      const accepted = await this.mcp.call(current, card.method!, { ...args, idempotency_key: card.key });
       if (Array.isArray(args.answers)) card.acceptedAsk = args.answers[0]?.ask_id;
       card.reservation = undefined;
       update(card, accepted);
@@ -1016,6 +1202,8 @@ export class Creation {
       } else if (card.view.status !== 'scope_required' || args.answers || args.task_id)
         card.intent = undefined;
       if (sent) await this.remember(card).catch(() => {});
+      if (!uncertain && card.view.status === 'scope_required' && card.intent && !args.task_id)
+        card.key = card.digest = undefined;
     } finally {
       this.writes.delete(c.id);
       patch(card, { busy: false });
@@ -1030,7 +1218,6 @@ export class Creation {
         other === card ||
         taskKey(other) !== taskKey(card) ||
         other.view.busy ||
-        other.decide ||
         other.confirmUntil ||
         other.view.unresolved ||
         (other.intent && other.view.status === 'error') ||
@@ -1063,7 +1250,9 @@ export class Creation {
         !active(v) ||
         (card.acceptedAsk === other.view.questions?.[0]?.ask_id && card.acceptedAsk)
       ) {
-        patch(other, { status: 'superseded', questions: undefined, paused: false });
+        other.notice = undefined;
+        patch(other, { status: 'superseded', questions: undefined, works: undefined, text: undefined,
+          result_kind: undefined, progress: undefined, works_unavailable: undefined, paused: false });
         other.view.updated = v.updated;
       }
     }
@@ -1080,60 +1269,134 @@ export class Creation {
     return changed;
   }
 
+  private countFlights(phase: Flight['phase']) {
+    return [...this.flights.values()].filter(f => f.phase === phase && !f.controller.signal.aborted).length;
+  }
+
+  private notifyResult(card: Card) {
+    const v = card.view;
+    if (v.status === 'completed' && v.task_id && !v.code) {
+      // Keep a dismissal effective across refreshes and other references to this same round.
+      const round = JSON.stringify(v.round_id ?? null);
+      const shown = [...this.cards.values()].find(other => other.session === card.session &&
+        taskKey(other) === taskKey(card) && other.notifiedRound === round);
+      if (shown) {
+        // A late work can replace a visible incomplete receipt, never revive a dismissed one.
+        if (!shown.notice || v.result_kind !== 'works' || shown.view.result_kind === 'works') return;
+        shown.notice = shown.notifiedRound = shown.issued = undefined;
+      }
+      card.notifiedRound = round;
+    }
+    card.notice = true;
+    card.dockHidden = undefined;
+  }
+
   private async wait(card: Card, c: Connection, seconds: number, signal?: AbortSignal, resume = false) {
+    if (!card.view.task_id || signal?.aborted) return;
+    patch(card, { busy: true, paused: false });
+    try {
+      await this.joinFlight(card, c, seconds, signal, resume);
+    } catch (err) {
+      if (signal) throw err;
+      failure(card, err, active(card.view) ? card.view.status : 'error');
+      patch(card, { paused: true });
+    } finally {
+      if (this.current() && this.cards.get(card.view.task_ref) === card) {
+        if (card.view.status === 'login_required') this.requireLogin(card, false);
+        const interruption = card.view.code || card.view.error_code || (card.view.paused && card.background) ||
+          ['failed', 'stopped', 'insufficient_credits', 'login_required', 'scope_required'].includes(card.view.status);
+        if ((!signal?.aborted && card.view.status === 'completed' && !card.view.code) ||
+            (!signal && interruption)) this.notifyResult(card);
+      }
+      card.background = card.autoTrack = undefined;
+      patch(card, { busy: false });
+    }
+  }
+
+  private async joinFlight(card: Card, c: Connection, seconds: number, signal: AbortSignal | undefined, resume: boolean) {
     const key = taskKey(card);
     const task_id = card.view.task_id;
     if (!task_id || signal?.aborted) return;
     if (this.writes.has(c.id)) throw new CloudError('BUSY');
     if (this.writes.has(key)) throw new CloudError('BUSY');
     let flight = this.flights.get(key);
-    if (flight && (!seconds || resume)) {
+    while (flight?.controller.signal.aborted) {
+      await flight.done;
+      if (signal?.aborted) return;
+      await this.bind(card);
+      if (this.writes.has(key) || this.writes.has(c.id)) throw new CloudError('BUSY');
+      flight = this.flights.get(key);
+    }
+    // The shared reader changes cadence in place. Drain an outstanding read before rechecking the round.
+    if (signal && flight?.phase === 'background') seconds = 0;
+    const promote = flight?.wake && resume && !signal && [...flight.subscribers].every(
+      other => other.view.status === 'running' && (!card.view.round_id || other.view.round_id === card.view.round_id));
+    if (flight && promote) {
+      if (flight.phase === 'background' && this.countFlights('foreground') >= 2)
+        throw new CloudError('BUSY');
+      flight.phase = 'foreground';
+      flight.wake!.abort();
+      for (const other of flight.subscribers) {
+        other.background = undefined;
+        patch(other, {});
+      }
+    } else if (flight && (!seconds || resume)) {
       // An explicit snapshot must not queue behind another session's long poll.
-      patch(card, { busy: true });
-      try {
-        const latest = await this.mcp.call(c, 'wait_task', { task_id, timeout_sec: 0 }, signal);
-        await this.bind(card);
-        if (signal?.aborted) return;
-        const changed = this.applyWait(card, latest);
-        if (latest.status !== 'running' || changed || !latest.round_id) {
-          const receipts: Promise<void>[] = [];
-          if (this.flights.get(key) === flight) {
-            // Deliver only the service snapshot, never another conversation's answer history or controls.
-            for (const subscriber of flight.subscribers) {
-              this.applyWait(subscriber, latest);
-              if (latest.status === 'running') patch(subscriber, { paused: true });
-              receipts.push(this.remember(subscriber).catch(() => patch(subscriber, { code: 'STORAGE' })));
-            }
-            flight.subscribers.clear();
-            flight.controller.abort();
-            await flight.done;
-          }
-          await this.persistTask(card);
-          await Promise.all(receipts);
-          return;
+      const latest = await this.mcp.call(c, 'wait_task', { task_id, timeout_sec: 0 }, signal);
+      await this.bind(card);
+      if (signal?.aborted) return;
+      // A round may have advanced while this independent, short read was in transit.
+      if (this.flights.get(key) !== flight || flight.controller.signal.aborted) {
+        patch(card, { status: 'superseded', paused: true, code: 'CREATION_VERSION_CONFLICT' });
+        return;
+      }
+      const changed = this.applyWait(card, latest);
+      const replaced = [...flight.subscribers].some(s => s.view.round_id && s.view.round_id !== latest.round_id);
+      if (latest.status !== 'running' || changed || replaced || !latest.round_id) {
+        const receipts: Promise<void>[] = [];
+        // Deliver only the service snapshot, never another conversation's answer history or controls.
+        if (latest.status === 'running') patch(card, { paused: true });
+        for (const subscriber of flight.subscribers) {
+          this.applyWait(subscriber, latest);
+          if (latest.status === 'running') patch(subscriber, { paused: true });
+          receipts.push(this.remember(subscriber).catch(() => patch(subscriber, { code: 'STORAGE' })));
         }
-        if (!seconds) {
-          patch(card, { paused: true });
-          return;
-        }
-      } finally {
-        patch(card, { busy: false });
+        flight.subscribers.clear();
+        flight.controller.abort();
+        await flight.done;
+        await this.persistTask(card);
+        await Promise.all(receipts);
+        return;
+      }
+      if (!seconds) {
+        patch(card, { paused: true });
+        return;
       }
       flight = this.flights.get(key);
     }
     if (!flight) {
-      if (seconds && this.flights.size >= 2) {
-        patch(card, { status: 'running', paused: true, code: 'BUSY' });
+      if (seconds && this.countFlights('foreground') >= 2) {
+        patch(card, { status: card.view.status === 'checking' ? 'paused' : card.view.status,
+          paused: true, code: 'BUSY' });
         return;
       }
       const controller = new AbortController();
       const subscribers = new Set<Card>();
-      flight = { controller, subscribers, done: Promise.resolve() };
-      this.flights.set(key, flight);
-      flight.done = Promise.resolve()
-        .then(() => this.poll(c, task_id, seconds, controller.signal, subscribers, resume))
-        .finally(() => this.flights.delete(key));
+      const reader: Flight = { controller, subscribers, done: Promise.resolve(), phase: seconds ? 'foreground' : 'snapshot' };
+      this.flights.set(key, reader);
+      flight = reader;
+      reader.done = Promise.resolve()
+        .then(async () => {
+          do {
+            reader.wake = undefined;
+            await this.poll(task_id, seconds, reader, resume);
+            resume = true;
+          } while (!controller.signal.aborted && reader.phase === 'foreground' && reader.wake);
+        })
+        .finally(() => { if (this.flights.get(key)?.controller === controller) this.flights.delete(key); });
     }
+    card.autoTrack = !signal && seconds > 0;
+    card.background = [...flight.subscribers].some(s => s.background) || undefined;
     flight.subscribers.add(card);
     patch(card, { busy: true, paused: false });
     let release!: () => void;
@@ -1141,6 +1404,7 @@ export class Creation {
       release = resolve;
     });
     const abort = () => {
+      card.background = undefined;
       flight.subscribers.delete(card);
       if (!flight.subscribers.size) flight.controller.abort();
       patch(card, { paused: true, status: card.view.status === 'checking' ? 'paused' : card.view.status });
@@ -1153,18 +1417,16 @@ export class Creation {
     } finally {
       signal?.removeEventListener('abort', abort);
       card.cancel = undefined;
-      patch(card, { busy: false });
     }
   }
 
   private async poll(
-    c: Connection,
     task_id: string,
     seconds: number,
-    stop: AbortSignal,
-    subscribers: Set<Card>,
+    flight: Flight,
     resume: boolean,
   ) {
+    const { subscribers, controller: { signal: stop } } = flight;
     const deadline = AbortSignal.timeout(260000);
     const signal = AbortSignal.any([stop, deadline]);
     const until = Date.now() + 260000;
@@ -1172,14 +1434,16 @@ export class Creation {
       saves = 0,
       longs = 0;
     let timeout_sec = resume ? 0 : seconds;
+    let exhausted = false;
     try {
       while (!signal.aborted && subscribers.size) {
         const first = subscribers.values().next().value!;
-        await this.bind(first);
+        const current = await this.bind(first);
+        if (signal.aborted) break;
         if (timeout_sec) longs++;
         let data: Result;
         try {
-          data = await this.mcp.call(c, 'wait_task', { task_id, timeout_sec }, signal);
+          data = await this.mcp.call(current, 'wait_task', { task_id, timeout_sec }, signal);
         } catch (err) {
           const rate =
             err instanceof CloudError && (err.httpStatus === 429 || err.code === 'RATE_LIMIT_EXCEEDED');
@@ -1206,7 +1470,7 @@ export class Creation {
           if (old.round_id !== data.round_id || old.status !== data.status || (!card.key && longs <= 1))
             await this.persistTask(card);
         }
-        if (seconds && data.status === 'completed' && data.works_unavailable && saves++ < 2) {
+        if (!changed && (seconds || first.key) && data.status === 'completed' && data.works_unavailable && saves++ < 2) {
           timeout_sec = 0;
           await sleep(2000 * saves, undefined, { signal });
           continue;
@@ -1218,14 +1482,99 @@ export class Creation {
           timeout_sec = seconds;
           continue;
         }
-        if (!timeout_sec || longs >= 5) break;
+        if (!timeout_sec) break;
+        if (longs >= 5) {
+          exhausted = true;
+          break;
+        }
       }
     } catch (err) {
       if (!signal.aborted) {
         for (const card of subscribers) failure(card, err, active(card.view) ? card.view.status : 'error');
       }
     }
+    if (!stop.aborted && (exhausted || deadline.aborted)) {
+      // Release tool callers at their original deadline. Only owner-initiated tracking continues.
+      for (const card of subscribers) {
+        if (!card.autoTrack || !card.view.round_id || card.view.code ||
+            !['running', 'submitted'].includes(card.view.status)) card.cancel?.();
+      }
+      if (subscribers.size) {
+        if (this.countFlights('background') < 8) return this.follow(task_id, flight);
+        for (const card of subscribers) patch(card, { code: 'BUSY' });
+      }
+    }
     for (const card of subscribers) patch(card, { paused: true });
+  }
+
+  private async follow(task_id: string, flight: Flight) {
+    const { subscribers, controller: { signal: stop } } = flight;
+    const round = subscribers.values().next().value!.view.round_id;
+    flight.phase = 'background';
+    const wake = flight.wake = new AbortController();
+    const signal = AbortSignal.any([stop, wake.signal, AbortSignal.timeout(30 * 60_000)]);
+    let retryMs = 0;
+    let lastError: unknown;
+    let missing: Result | undefined;
+    let saves = 0;
+    for (const card of subscribers) {
+      card.background = true;
+      patch(card, {});
+    }
+    try {
+      for (let i = 0; i < 15 && subscribers.size; i++) {
+        const delay = saves ? 2000 * saves : [30000, 60000][i] ?? 120000;
+        await timers.setTimeout(Math.max(retryMs, delay), undefined, { signal, ref: false });
+        const first = subscribers.values().next().value;
+        if (!first || signal.aborted) break;
+        const current = await this.bind(first);
+        if (signal.aborted) break;
+        let latest: Result;
+        try {
+          latest = await this.mcp.call(current, 'wait_task', { task_id, timeout_sec: 0 }, signal);
+        } catch (err) {
+          if (signal.aborted) break;
+          if (!(err instanceof CloudError) || (err.httpStatus !== 429 &&
+            !['RATE_LIMIT_EXCEEDED', 'NETWORK', 'TIMEOUT'].includes(err.code))) throw err;
+          lastError = err;
+          retryMs = (err.retryAfter ?? 0) * 1000;
+          if (retryMs >= 1800000) throw err;
+          continue;
+        }
+        await this.bind(first);
+        if (signal.aborted) break;
+        lastError = undefined;
+        retryMs = 0;
+        if (latest.status === 'completed' && latest.round_id === round && latest.works_unavailable &&
+            saves < 2 && i < 14) {
+          missing = latest;
+          saves++;
+          continue;
+        }
+        missing = undefined;
+        saves = 0;
+        const done = latest.status !== 'running' || latest.round_id !== round;
+        for (const card of subscribers) {
+          this.applyWait(card, latest);
+          if (done) {
+            if (latest.status === 'running') patch(card, { paused: true });
+            await this.persistTask(card);
+          }
+        }
+        if (done) return;
+      }
+    } catch (err) {
+      if (!signal.aborted) lastError = err;
+    }
+    if (wake.signal.aborted) return;
+    for (const card of subscribers) {
+      if (missing && !stop.aborted) {
+        this.applyWait(card, missing);
+        await this.persistTask(card);
+      }
+      if (lastError && !stop.aborted) failure(card, lastError, card.view.status);
+      patch(card, { paused: true });
+    }
   }
 
   private async stop(card: Card, c: Connection) {

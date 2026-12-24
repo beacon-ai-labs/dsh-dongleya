@@ -355,6 +355,8 @@ export const actions = [
   'answer',
   'stop',
   'cancelWait',
+  'dismissNotice',
+  'verifyLogin',
   'resume',
   'refresh',
   'authorize',
@@ -379,6 +381,11 @@ export interface View extends Result {
   retry_after_sec?: number;
   next_action?: string;
   // Owner-only fields. Never included in the tool output.
+  background?: boolean;
+  notice?: boolean;
+  dockHidden?: boolean;
+  loginAttempt?: string;
+  loginIssue?: string;
   historyOnly?: boolean;
   modes?: string[];
   confirmUntil?: number;
@@ -393,6 +400,25 @@ export interface View extends Result {
   content_mode?: string;
   recent?: { ref: string; task: string; status: string; updated: number }[];
 }
+export function atComposer(v: View) {
+  if (v.historyOnly || v.dockHidden) return false;
+  if (v.notice) return true;
+  if (v.status === 'outcome_unknown' || v.unresolved || v.buttons?.verifyLogin ||
+      (v.status === 'error' && v.buttons?.restore)) return true;
+  if (v.paused) return false;
+  if (v.tool === 'create_task' && !v.unresolved) {
+    if (['login_required', 'scope_required'].includes(v.status)) return !v.fixed;
+    if (v.status === 'pending_confirmation') return !!(v.buttons?.confirmCreate || v.buttons?.edit);
+    if (v.status === 'confirmation_expired') return !!v.buttons?.restore;
+    if (v.status === 'submitting' || v.status === 'submitted') return !!v.busy;
+  }
+  if (v.code || v.error_code) return false;
+  return (
+    (v.status === 'needs_input' && !!v.buttons?.answer && !!v.questions?.length) ||
+    (v.status === 'running' && !!v.buttons?.cancelWait)
+  );
+}
+
 export function result(name: RpcTool, args: Fields, data: unknown, base: string): Result {
   check(object(data) && !data.error);
   if (name === 'get_account') {

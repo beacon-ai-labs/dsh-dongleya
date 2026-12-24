@@ -40,7 +40,7 @@ export function withReceipt(current: View, saved?: Receipt): View {
   return { ...current, works: saved.works, web_url: current.web_url ?? saved.web_url };
 }
 
-export type Timeline = Map<string, { ref: string; receipt?: Receipt; wasQuestion: boolean; questionRound?: string }>;
+export type Timeline = Map<string, { ref: string; localOffer?: boolean; receipt?: Receipt; wasQuestion: boolean; questionRound?: string }>;
 
 export function answerSlot(
   group: string,

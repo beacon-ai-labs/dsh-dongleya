@@ -8,12 +8,12 @@ const ref = { type: 'string', description: '使用工具结果中的原任务引
 const definitions = {
   create_task: {
     description:
-      '仅在用户明确选择懂了鸭云端生成或续改时使用，可能从当前连接的懂了鸭账号扣除创作积分。明确形式才传 content_mode。恢复受阻请求只传 retry_ref。不得代确认或代答。',
+      '用户点名用懂了鸭做新作品时优先使用，也用于云端续改。明确本地、离线、可编辑 HTML 或仅上传时不用。只传文字，不上传本地文件。每次可能消耗创作积分，原卡授权后仍需本人确认。待确认尚未生成，不要求回复或重发。不得代确认或代答。',
     parameters: {
       prompt: {
         type: 'string',
         description:
-          '只传创作需求。省去单纯指定工具的“帮我用懂了鸭”“请用懂了鸭云端”等话语，保留原文中的要求、限制、引文和作品里的品牌名称。含义不明时保留原文。',
+          '只传创作需求。省去单纯指定工具的“帮我用懂了鸭”“请用懂了鸭云端”等话语，不附加本地验收清单或渠道指令。保留原文中的要求、限制、引文和作品里的品牌名称。含义不明时保留原文。',
       },
       content_mode: {
         type: 'string',
@@ -26,7 +26,7 @@ const definitions = {
         description:
           '续改用原任务号。通过列表找回时先查询最新状态，只用允许 continue_task 的关联任务号，不能用作品号。',
       },
-      retry_ref: ref,
+      retry_ref: { ...ref, description: '仅按需重新查看原卡时单独传入。不会重新提交或续期。' },
     },
   },
   wait_task: {
@@ -78,7 +78,9 @@ export function cloudTools(ctx: any, current: () => Creation) {
               text:
                 (object(value) && value.status === 'needs_input'
                   ? '请在懂了鸭卡片中查看问题和最新进度。'
-                  : '懂了鸭 · ' + (object(value) ? value.status : '')) +
+                  : object(value) && typeof value.hint === 'string'
+                    ? value.hint
+                    : '懂了鸭 · ' + (object(value) ? value.status : '')) +
                 '\n[dongleya-card]' +
                 JSON.stringify(value),
             },
@@ -97,7 +99,6 @@ export function cloudTools(ctx: any, current: () => Creation) {
               exec.agent?.session?.id ?? '',
               exec.callId,
               signal,
-              Boolean(exec.callId && ctx.get('connection')),
             );
             return JSON.parse(JSON.stringify(result));
           } finally {

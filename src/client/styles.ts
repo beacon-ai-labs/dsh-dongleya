@@ -381,6 +381,11 @@ export const cloudStyles = `
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.dly-work-copy strong.dly-ready {
+  display: block;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
 .dly-work-copy small {
   display: flex;
   gap: 5px;
@@ -494,6 +499,24 @@ export const cloudStyles = `
   padding: 10px 14px;
   gap: 8px;
   background: var(--dsw-specific-menu, Canvas);
+}
+@media (max-height: 690px) {
+  .dly-dock:has([data-status='pending_confirmation'], [data-status='confirmation_expired'], .dly-connect, .dly-ask) {
+    max-height: min(70vh, 330px);
+  }
+  .dly-dock .dly-card {
+    padding: 7px 10px;
+    gap: 4px;
+  }
+}
+.dly-dock .dly-card[data-status='pending_confirmation'] .dly-request {
+  max-height: clamp(52px, 11vh, 100px);
+  padding: 6px 10px;
+  overflow: auto;
+}
+.dly-card[data-status='pending_confirmation'] .dly-state {
+  color: var(--dly-accent);
+  font-weight: 600;
 }
 .dly-dock .dly-card + .dly-card {
   margin-top: var(--dsh-composer-stack-gap, 6px);
@@ -819,6 +842,19 @@ export const cloudStyles = `
   flex-direction: column;
   gap: 6px;
   max-height: calc(48vh - 8px);
+}
+.dly-dock .dly-card:has(.dly-ask) > :not(.dly-ask),
+.dly-ask > :not(.dly-ask-scroll) {
+  flex-shrink: 0;
+}
+@media (max-height: 690px) {
+  .dly-dock .dly-card:has(.dly-ask) {
+    max-height: none;
+    gap: 4px;
+  }
+  .dly-dock .dly-ask-scroll {
+    max-height: 22vh;
+  }
 }
 .dly-ask {
   display: flex;

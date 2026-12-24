@@ -61,3 +61,9 @@ test('auditHtmlFile resolves directory to index.html', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('fixed canvas warning distinguishes default checks and narrow layout risk', () => {
+  const html = '<main style="width:1440px;height:810px"></main>';
+  const warning = auditHtmlContent(html, '/tmp/index.html').warnings.find(w => w.code === 'possible_fixed_1440_canvas');
+  assert.match(warning.message, /390×844.*1440×810.*另测 352×447/);
+});

@@ -35,7 +35,10 @@ export class CreationMcp {
   }
 
   async list(c: Connection, signal?: AbortSignal, refresh = false) {
-    if (!refresh && this.cache?.id === c.id && this.cache.until > Date.now()) return this.cache.tools;
+    // Discovery may be cached longer than an authorization. Older grants can lack scope metadata.
+    const allowed = (tools: RpcTool[]) => c.scopesKnown
+      ? tools.filter(tool => c.scopes.includes(rpcScopes[tool])) : tools;
+    if (!refresh && this.cache?.id === c.id && this.cache.until > Date.now()) return allowed(this.cache.tools);
     const response = await this.rpc(c, undefined, {}, signal, 10000);
     if (!Array.isArray(response.tools)) throw new CloudError('PROTOCOL');
     const tools = (Object.keys(rpcScopes) as RpcTool[]).filter((name) =>
@@ -45,7 +48,7 @@ export class CreationMcp {
     const advertised = create?.inputSchema?.properties?.content_mode?.enum;
     const modes = contentModes.filter((mode) => Array.isArray(advertised) && advertised.includes(mode));
     this.cache = { id: c.id, until: Date.now() + 60000, tools, modes };
-    return tools;
+    return allowed(tools);
   }
 
   async call(c: Connection, tool: RpcTool, args: Fields, signal?: AbortSignal) {
@@ -82,6 +85,8 @@ export class CreationMcp {
     signal: AbortSignal | undefined,
     timeout: number,
   ): Promise<Fields> {
+    if (tool && c.scopesKnown && !c.scopes.includes(rpcScopes[tool]))
+      throw new CloudError('AGENT_TOKEN_CREATION_NOT_ALLOWED', 403, rpcScopes[tool]);
     const id = randomUUID();
     const body = JSON.stringify({
       jsonrpc: '2.0',

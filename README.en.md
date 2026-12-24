@@ -8,13 +8,13 @@ A **DeepSeek Harness (DSH)** plugin by the [Dongleya](https://dongleya.qq.com) t
 
 ## Quick start
 
-Install and enable the plugin, then send one of these prompts to DSH.
+For lesson planning, try interactive simulations of moon phases, physics experiments or geometry demonstrations. Naming Dongleya for a new work gives cloud creation priority. It sends only the brief and does not upload local files. Ask for local, offline or editable HTML when you prefer it.
 
 | Goal | Try this prompt | Access |
 | --- | --- | --- |
-| Create locally | Follow the Dongleya guidelines to build a fractions lesson. Let me drag a slider to change the denominator and see a circle split into equal parts. | No Dongleya sign-in required |
+| Create locally | Build an editable fractions lesson locally in HTML. Let me drag a slider to change the denominator and see a circle split into equal parts. | No Dongleya sign-in required |
 | Upload existing HTML | Check `index.html` in the current folder, upload it to Dongleya as a draft and give me a preview link. | Connect your account |
-| Create in the cloud (v0.2.0+) | Use Dongleya Cloud to create an interactive fractions lesson. Let me click slices of a circle to color them and show the fraction I’ve colored as I go. | Cloud creation |
+| Create in the cloud (v0.2.0+) | Use Dongleya to simulate moon phases. Let students drag a date slider to see the Moon change. | Cloud creation |
 
 **Generating, revising and submitting answers may use creation credits from your connected Dongleya account.** After signing in, you still confirm each creation request. Your work stays private until you publish it on the Dongleya website.
 
@@ -69,6 +69,8 @@ You can also enter the following URL in **Plugins → Discover → Add Index Sou
 https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
 ```
 
+Git installations may be pinned to a commit. Check the original source in DSH for a newer commit. In-plugin upgrades require a supported npm installation. Checking npm for updates leaves the installation source unchanged.
+
 ## Cloud creation
 
 ### Connect your account
@@ -85,11 +87,17 @@ To **Add permissions** later, use plugin settings. Keep the existing permissions
 
 ### Review the brief and open the result
 
-1. **Review the brief.** “Use Dongleya Cloud” selects the tool. For interactive courseware, choose **Interactive Simulation**. If the format is unclear, the card shows **Automatic**. Use **Edit brief and format**, then **Save for review**. Check the wording, format, site and credit notice before choosing **Confirm and create**. Confirmation expires after two minutes without submitting. For the next 15 minutes, choose **Review again** to recover the saved brief while the plugin and connection remain active.
-2. **Follow progress.** If Dongleya asks a question, answer on the card and choose **Submit and continue**. During generation, select **More** to open the task online or open the creation panel in supported DSH clients.
-3. **Open your work.** Select **Open work** on the result card. Sign in to the same account in your browser to view, edit or publish. In the panel, switch between **Session tasks** and **My works** to find a work. Opening the panel does not download draft source.
+When you connect from a new creation card, return to the original chat. After verification, an eligible brief automatically returns for approval. You do not need to send a message. Older tasks and uncertain submissions are never replayed on sign-in. If verification is temporarily unavailable, choose **Verify connection again** on the card before the brief expires. Signing in from settings or a different card does not authorize the original request.
 
-**What if tracking pauses?** DSH waits for up to five long polls or 260 seconds at a time. When that limit is reached or you choose **Pause tracking**, cloud generation may continue. **Continue tracking** checks the latest round first. **Stop cloud generation** targets only the specified round. If a submission is uncertain, choose **Check original request** on the original card. This retries with the same submission key and may use credits. Avoid starting a duplicate task.
+1. **Review the brief.** “Use Dongleya Cloud” selects the tool. For interactive courseware, choose **Interactive Simulation**. If the format is unclear, the card shows **Automatic**. Use **Edit brief and format**, then **Save for review**. Check the wording, format, site and credit notice before choosing **Confirm and create**. Confirmation expires after two minutes without submitting. For the next 15 minutes, choose **Review again** to recover the saved brief while the plugin and connection remain active.
+2. **Follow progress.** Generation starts only after you confirm. Supported clients show the card near the input or at the end of the turn even with tool details collapsed. Confirm once to submit and track the task where permitted. If Dongleya asks a question, answer on the card and choose **Submit and continue**. During generation, select **More** to open the task online or open the creation panel in supported DSH clients.
+3. **Open your work.** The live card shows the confirmed title and result. An earlier chat message can predate the result. Select **Open work** on the result card. Sign in to the same account in your browser to view, edit or publish. In the panel, switch between **Session tasks** and **My works** to find a work. Opening the panel does not download draft source.
+
+**How do long tasks work?** After confirmation or **Continue tracking**, the plugin waits for up to five long polls or 260 seconds. If the same round is still running, background checks follow at 30, 60 and then 120 second intervals for up to 15 checks or 30 minutes. Rate limits can extend the interval. Return to this chat for questions or results. Checking a completed task can finish saving its work. Tracking ends when the plugin exits, the connection changes or the limit is reached. Up to two tasks can use long polls and eight can be tracked in the background at a time. If the work is missing from a completion receipt, the plugin can check again after two seconds and then four seconds within the tracking limits.
+
+**Where are notifications?** In hosts that support cards above the chat input, return to the same chat for pending confirmations, submission issues and results. **Dismiss notification** hides the reminder. It keeps the work and does not cancel or resubmit a task.
+
+**What if tracking pauses?** Choosing **Pause tracking** keeps tracking off until you resume. Cloud generation may continue. **Continue tracking** checks the latest round first. **Stop cloud generation** targets only the specified round. If a submission is uncertain, choose **Check original request** on the original card. This retries with the same submission key and may use credits. Avoid starting a duplicate task.
 
 After a rejection, a saved brief can be reviewed and confirmed again for 15 minutes if the card offers that option. If the outcome is unknown and the original request cannot be retried, check the task and credit history on the website. Only then select **Allow a new request** if available. This does not submit or cancel anything. A new request may cost credits again.
 
@@ -97,9 +105,9 @@ After a rejection, a saved brief can be reviewed and confirmed again for 15 minu
 
 ## Local creation and drafts
 
-The bundled `dly-html` skill guides DSH in building a self-contained `index.html` for desktop, tablet and mobile. Before uploading, the plugin checks viewport declarations, references to local files and file size. You can also request a standalone static check.
+The bundled `dly-html` skill guides DSH in building a self-contained `index.html` for phones first. With a browser, check interactions and feedback at 390×844 and then 1440×810 by default. Add sizes for specific requests or layout risks. Keep core controls reachable even at 352×447. Static scans do not run the page. Browser checks and real-device tests are separate. Before uploading, the plugin checks viewport declarations, references to local files and file size. You can also request a standalone static check.
 
-You can update an existing draft or ask DSH to retrieve the available HTML source of an unpublished work you uploaded.
+To save a local file, connect in plugin settings and tell DSH which file to upload. This saves a private draft without regenerating or publishing it. Local-only creation requires no login. You can update an existing draft or ask DSH to retrieve the available HTML source of an unpublished work you uploaded.
 
 ## Tools
 

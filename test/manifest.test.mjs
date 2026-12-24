@@ -112,3 +112,16 @@ test('search metadata identifies the author, local sign-in boundary and optional
   assert.match(pkg.dsh.catalog.summary.en, /Dongleya team.*without a Dongleya login.*optional/i);
   assert.equal(readFileSync('README.md', 'utf8'), readFileSync('README.zh.md', 'utf8'));
 });
+
+test('teaching keywords and phone-first checks ship together', () => {
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.equal(new Set(pkg.keywords).size, pkg.keywords.length);
+  for (const term of ['教师备课', '课堂演示', '教学演示', '制作课件', '月相变化', '物理实验', '几何演示', '科学实验',
+    'lesson planning', 'classroom demonstrations', 'moon phases', 'lunar phases', 'physics experiments',
+    'geometry demonstrations', 'science simulations']) assert.ok(pkg.keywords.includes(term), term);
+  for (const file of ['README.md', 'README.zh.md', 'README.en.md', 'skills/dly-html/SKILL.md']) {
+    const body = readFileSync(path.join(root, file), 'utf8');
+    assert.match(body, /390×844.*1440×810/);
+    assert.match(body, /352×447/);
+  }
+});

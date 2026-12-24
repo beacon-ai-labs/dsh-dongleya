@@ -1,6 +1,7 @@
 import { Glyph, Mark } from './presentation';
 import { cloudStyles } from './styles';
-import { registerCloud } from './creation';
+import { auditKey, DraftSettings, registerCloud } from './creation';
+import { auditOffer } from './display';
 import { page } from '../cloud';
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { DONGLEYA_SITES, type DongleyaSite, type SiteOptions } from '../sites';
@@ -400,6 +401,29 @@ export function apply(ctx: any): void {
     ctx.slots.register(
       { name: 'plugins.bundle.config', key: 'dsh-dongleya', locale: localeNamespace },
       (props: TranslatedProps) => <DongleyaSettings {...props} form={settings} />,
+    ),
+  );
+
+  ctx.slots.inject('tool.call.toolview', () =>
+    ctx.slots.register(
+      { name: 'tool.call.toolview', key: 'dongleya_audit_html', locale: localeNamespace },
+      (props: any) => {
+        if (props.phase !== 'result') return null;
+        const parts = props.block?.content;
+        if (!Array.isArray(parts)) return null;
+        const text = parts.filter(part => part?.type === 'text').map(part => part.text).join('\n');
+        const body = props.block.isError ? undefined : auditOffer(text);
+        const navigation = body !== undefined && ctx.get?.('pluginNavigation');
+        return (
+          <div className="dly-card" data-tool="dongleya-audit">
+            <div className="dly-text">{body ?? text}</div>
+            {navigation && (
+              <DraftSettings id={auditKey(props.block, props.callId ?? props.block.toolCallId)}
+                session={props.sessionId} open={() => navigation.openBundle('dsh-dongleya')} t={props.t ?? t} />
+            )}
+          </div>
+        );
+      },
     ),
   );
 

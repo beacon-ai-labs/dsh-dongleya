@@ -126,8 +126,8 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
           <label className="dly-update-toggle">
             <input
               type="checkbox"
-              checked={status.autoUpdate}
-              disabled={busy !== undefined}
+              checked={status.canSelfUpdate && status.autoUpdate}
+              disabled={busy !== undefined || !status.canSelfUpdate}
               onChange={(event) => void toggleAuto(event.currentTarget.checked)}
             />
             <span title={t('updateAutoHint')}>{t('updateAutoLabel')}</span>
@@ -160,7 +160,7 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
         </div>
       </div>
 
-      {status.hasUpdate && !status.canSelfUpdate ? (
+      {!status.canSelfUpdate ? (
         <p className="dly-update-hint">{t('updateCannotSelf')}</p>
       ) : null}
 

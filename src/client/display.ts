@@ -70,10 +70,33 @@ export function needsWebContext(qs: Question[]) {
   );
 }
 
-export function atComposer(v: View) {
-  if (v.historyOnly || v.paused || v.code || v.error_code) return false;
-  return (
-    (v.status === 'needs_input' && !!v.buttons?.answer && !!v.questions?.length) ||
-    (v.status === 'running' && !!v.buttons?.cancelWait)
-  );
+export { atComposer } from '../cloud';
+
+export function auditOffer(text: string) {
+  const marker = '[dongleya-card]';
+  const start = text.lastIndexOf(marker);
+  if (start < 0 || (start > 0 && text[start - 1] !== '\n')) return;
+  try {
+    if (JSON.parse(text.slice(start + marker.length))?.status === 'local_ready')
+      return text.slice(0, start).trimEnd();
+  } catch {
+    // Plain audit text is still useful if the optional action is malformed.
+  }
+}
+
+// Only use the latest reported activity. A step failure is not a task outcome.
+export function creationPhase(v: View): MessageKey {
+  const step = v.progress?.at(-1);
+  if (!step || step.status === 'failed') return 'creating';
+  switch (step.name.trim()) {
+    case '加载技能': case '检索设计参考': case '读取设计参考': case '搜索素材':
+    case 'load-skill': case 'read-design-reference':
+      return 'preparing';
+    case '新建文件': case '编辑文件': case 'create-file': case 'edit-file':
+      return 'making';
+    case '预览检查': case '检查图片': case 'preview-check': case 'play-check':
+      return 'checkingWork';
+    default:
+      return 'creating';
+  }
 }

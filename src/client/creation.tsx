@@ -1,6 +1,8 @@
-import { useEffect, useState, useId, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useState, useId, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import {
   atComposer,
+  auditOffer,
+  creationPhase,
   needsWebContext,
   panelStart,
   showLibrary,
@@ -14,7 +16,7 @@ import {
   siteBadge,
   type Draft,
 } from './display';
-import { Activity, Glyph, Heading, Works } from './presentation';
+import { Glyph, Heading, Works } from './presentation';
 import {
   activeWaits,
   answerSlot,
@@ -30,8 +32,11 @@ import { scopes, toolScopes } from '../scopes';
 import { dictionaries, localeNamespace, type Translate, type MessageKey } from './i18n';
 import { requestLogin, safeAuthorizeUrl, loginErrorKey, LoginRequestError } from './login';
 
-const pending = new Map<string, Promise<View>>();
-export async function post(path: string, params: object): Promise<View> {
+type DockRefs = { refs: string[] };
+const pending = new Map<string, Promise<View | DockRefs>>();
+export function post(path: 'creation/view', params: { session: string; dock: true }): Promise<DockRefs>;
+export function post(path: string, params: object): Promise<View>;
+export async function post(path: string, params: object): Promise<View | DockRefs> {
   const body = JSON.stringify(params);
   if (path === 'creation/view' && pending.has(body)) return pending.get(body)!;
   const request = fetch('/api/dongleya/' + path, {
@@ -47,7 +52,7 @@ export async function post(path: string, params: object): Promise<View> {
   try {
     return await request;
   } finally {
-    if (path === 'creation/view') pending.delete(body);
+    if (pending.get(body) === request) pending.delete(body);
   }
 }
 function label(t: Translate, code: string) {
@@ -244,19 +249,23 @@ function Connect({
 }) {
   const [detach, allow] = useState(false);
   const [notice, show] = useState<MessageKey>();
-  const [attempt, track] = useState<string>();
+  const attempt = v.loginAttempt;
   const [authorize, setAuthorize] = useState<string>();
-  const [busy, lock] = useState(false);
-  function connected(granted?: string[]) {
-    show(v.required && !granted?.includes(v.required) ? 'accessMissing' : 'linkedCloud');
-    track(undefined);
-  }
-  async function login() {
+  const [sending, lock] = useState(false);
+  const [consumed, consume] = useState<number>();
+  const acting = useRef(false);
+  const busy = sending || consumed === v.revision || !!v.busy;
+  useEffect(() => { show(undefined); }, [attempt, v.loginIssue]);
+  async function login(cancel = false) {
+    if (busy || acting.current) return;
+    acting.current = true;
     lock(true);
     let tab: Window | null = null;
     try {
-      let attempt_id = attempt;
-      if (!attempt) {
+      if (cancel && attempt) {
+        await requestLogin('cancel', v.base_url, undefined, { attempt_id: attempt });
+        consume(v.revision);
+      } else if (!attempt) {
         if (!('dshDesktop' in window)) tab = window.open('about:blank', '_blank');
         if (tab) tab.opener = null;
         const start = await requestLogin('start', v.base_url, undefined, {
@@ -267,35 +276,26 @@ function Connect({
           scopes,
           allowDetach: detach,
         });
-        if (start.status === 'signed_in') {
-          tab?.close();
-          connected(start.scopes);
-          return;
-        }
         const href = safeAuthorizeUrl(start);
         if (!href || !start.attempt_id) throw new Error();
-        attempt_id = start.attempt_id;
-        track(attempt_id);
+        consume(v.revision);
         setAuthorize(href);
         if (tab) tab.location.replace(href);
         else window.open(href, '_blank', 'noopener,noreferrer');
         tab = null;
-        show('loginPendingNotice');
+        show(undefined);
       }
-      const status = await requestLogin('check', v.base_url, undefined, { attempt_id });
-      if (status.status === 'signed_in') connected(status.scopes);
+      refresh();
     } catch (e) {
       tab?.close();
       show(e instanceof LoginRequestError ? loginErrorKey(e.code) : 'loginFailed');
-      track(undefined);
       refresh();
     } finally {
+      acting.current = false;
       lock(false);
     }
   }
   if (v.fixed) return <p>{t('fixedCloud')}</p>;
-  if (notice === 'linkedCloud' || notice === 'accessMissing')
-    return <p role="status">{t(v.unresolved && notice === 'linkedCloud' ? 'connectedCheck' : notice)}</p>;
   return (
     <div className="dly-connect">
       {v.required && <strong>{t('scopeRequired', { permission: t(v.required) })}</strong>}
@@ -308,21 +308,17 @@ function Connect({
         </label>
       )}
       <div className="dly-row">
-        <button className="dongleya-primary" disabled={busy} onClick={login}>
+        <button type="button" className="dongleya-primary" disabled={busy} onClick={() => void login()}>
           {t(attempt ? 'loginCheckStatus' : v.status === 'scope_required' ? 'addAccess' : 'accountConnect')}
         </button>
         {attempt && (
           <button
+            type="button"
             className="dongleya-secondary"
             disabled={busy}
-            onClick={async () => {
-              await requestLogin('cancel', v.base_url, undefined, { attempt_id: attempt }).catch(() => {});
-              show('loginDenied');
-              track(undefined);
-              refresh();
-            }}
+            onClick={() => void login(true)}
           >
-            {t('cancelCloud')}
+            {t('cancelAuthorization')}
           </button>
         )}
       </div>
@@ -331,7 +327,9 @@ function Connect({
           {t('goAuthorize')}
         </Link>
       )}
-      {notice && <p role="status">{t(notice)}</p>}
+      {attempt && <p role="status">{t('loginPendingNotice')}</p>}
+      {notice && !v.loginIssue && <p role="status">{t(notice)}</p>}
+      {v.loginIssue && <p role="alert">{t(loginErrorKey(v.loginIssue))}</p>}
     </div>
   );
 }
@@ -343,6 +341,8 @@ const buttons: Partial<Record<Action, MessageKey>> = {
   dismiss: 'cancelCloud',
   stop: 'stopCloud',
   cancelWait: 'pauseCloud',
+  dismissNotice: 'dismissNotice',
+  verifyLogin: 'verifyLogin',
   retrySame: 'retryCloud',
   resume: 'resumeCloud',
   refresh: 'refreshCloud',
@@ -394,6 +394,25 @@ function useOwner(ref: string | undefined, priority: number) {
     return [...group.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] === id;
   });
 }
+// The host may display the same audit in both the tool details and the end of the turn.
+const auditKeys = new WeakMap<object, string>();
+let auditSequence = 0;
+export function auditKey(message: object, call?: string) {
+  if (call) return call;
+  if (!auditKeys.has(message)) auditKeys.set(message, 'audit-' + ++auditSequence);
+  return auditKeys.get(message)!;
+}
+
+export function DraftSettings({ id, session, open, t, tail }: {
+  id: string; session?: string; open: () => void; t: Translate; tail?: boolean;
+}) {
+  const key = JSON.stringify(['local', session, id]);
+  const owned = useOwner(key, tail ? 2 : 1);
+  if (!owned) return null;
+  const button = <button type="button" className="dongleya-secondary" onClick={open}>{t('draftSettings')}</button>;
+  return tail ? <div className="dly-card">{button}</div> : button;
+}
+
 type Props = {
   settings?: () => void;
   session: string;
@@ -666,6 +685,9 @@ function BriefEditor({
   );
 }
 
+// An action in the dock must also wake a resting turn tail or sidebar.
+const refreshers = new Set<(session: string, ref: string) => void>();
+
 function Card({
   settings,
   session,
@@ -686,14 +708,33 @@ function Card({
   dock,
 }: Props) {
   const [live, set] = useState<View>();
-  const [busy, lock] = useState(false);
+  const [sending, lock] = useState(false);
+  const [consumed, remember] = useState<{ ref: string; revision: number }>();
+  const [confirming, confirm] = useState(false);
+  const busy = sending || !!(consumed && consumed.ref === live?.task_ref && consumed.revision === live.revision);
   const [error, show] = useState<MessageKey>();
   const [tick, rerender] = useState(0);
   const [focus, select] = useState(refId);
   const [editor, edit] = useState<BriefDraft>();
   const [parent, back] = useState<string>();
   const [verified, verify] = useState<string>();
-  const refresh = () => rerender((n) => n + 1);
+  const acting = useRef(false);
+  const ref = live?.task_ref;
+  useEffect(() => {
+    const wake = (owner: string, id: string) => {
+      if (owner === session && id === ref) rerender(n => n + 1);
+    };
+    refreshers.add(wake);
+    return () => { refreshers.delete(wake); };
+  }, [session, ref]);
+  const refresh = () => {
+    if (ref) {
+      pending.delete(JSON.stringify({ session, ref }));
+      if (call) pending.delete(JSON.stringify({ session, call }));
+      refreshers.forEach(wake => wake(session, ref));
+    }
+    else rerender(n => n + 1);
+  };
   useEffect(() => {
     if (inactive) return;
     let cancelled = false,
@@ -719,6 +760,8 @@ function Card({
           }
           if (
             !next.busy &&
+            !next.loginAttempt &&
+            !(next.status === 'login_required' && !next.dockHidden && next.buttons?.authorize) &&
             !next.retry_after_sec &&
             (next.paused ||
               !['checking', 'pending_confirmation', 'submitting', 'needs_input', 'running'].includes(
@@ -787,6 +830,9 @@ function Card({
   const editing = editor?.ref === view.task_ref && editor.revision === view.revision && !!view.buttons?.edit;
   const selectedMode = editing ? editor.mode : v.content_mode;
   async function act(action: Action, extra: object = {}) {
+    if (busy || acting.current) return;
+    acting.current = true;
+    confirm(action === 'confirmCreate');
     lock(true);
     show(undefined);
     try {
@@ -798,6 +844,8 @@ function Card({
         action,
         ...extra,
       });
+      if (['confirmCreate', 'answer', 'retrySame', 'restore', 'dismiss'].includes(action))
+        remember({ ref: view.task_ref, revision: view.revision });
       if (next.task_ref && action === 'openTask' && openInPanel) {
         openInPanel(next.task_ref);
       } else if (next.task_ref) {
@@ -813,8 +861,10 @@ function Card({
         edit(undefined);
       }
     } catch {
+      confirm(false);
       show('staleCloud');
     } finally {
+      acting.current = false;
       lock(false);
       refresh();
     }
@@ -838,17 +888,20 @@ function Card({
     }
   }
   const openTask = v.buttons?.openTask ? (task_id: string) => void act('openTask', { task_id }) : undefined;
-  const title =
+  const submitting = confirming && busy && v.status === 'pending_confirmation';
+  const title = submitting ? t('submitting') : v.loginAttempt ? t('awaitingLogin') :
     v.code === 'CHECKING_SUBMISSION'
       ? t('checkingSubmission')
       : resolved
         ? t('completedAfterQuestion')
-        : label(t, v.paused && v.status === 'running' ? 'paused' : v.status);
+        : v.status === 'running'
+          ? t(v.paused ? (v.code ? 'trackingUnknown' : 'paused') : creationPhase(v))
+          : label(t, v.status);
   const showSite = siteBadge(v.base_url, v.status);
   const complete = v.status === 'completed' && !!v.works?.length;
   const taskUrl = v.task_id && page(v.web_url, v.base_url, v.task_id, 'chat');
   const asking = owned && v.status === 'needs_input' && !!v.questions && !!v.buttons?.answer;
-  const compact = dock && v.status === 'running';
+  const compact = dock && v.status === 'running' && !v.paused;
   const taskInDetails = complete || v.status === 'running';
   const controls = (
     <div className="dly-row">
@@ -869,7 +922,8 @@ function Card({
                 ? 'dongleya-primary'
                 : 'dongleya-secondary'
             }
-            onClick={() =>
+            onClick={(event) =>
+              a === 'stop' && event.detail > 1 ? undefined :
               a === 'edit'
                 ? edit({
                     ref: v.task_ref,
@@ -926,7 +980,6 @@ function Card({
           )}
         </div>
       )}
-      {(complete || compact) && <Activity v={v} t={t} />}
       {!showSite && <span>{new URL(v.base_url).host}</span>}
       {v.task_id && (
         <span>
@@ -972,6 +1025,8 @@ function Card({
         data-dock={dock || undefined}
       >
         <Heading t={t} v={v} status={title} compact={compact} open={compact ? undefined : open} />
+        {v.status === 'failed' && <p>{t('failureHelp')}</p>}
+        {v.background && <small>{t('backgroundTracking')}</small>}
         {showSite && <small className="dly-site">{showSite}</small>}
         {panel && !nextPage && !!v.recent?.length && (v.recent.length > 1 || !v.task_id) && (
           <select
@@ -1034,7 +1089,7 @@ function Card({
             {t('backList')}
           </button>
         )}
-        {v.confirmUntil && <Countdown until={v.confirmUntil} t={t} editing={editing} />}
+        {!submitting && v.confirmUntil && <Countdown until={v.confirmUntil} t={t} editing={editing} />}
         {v.status === 'confirmation_expired' && <p>{t(v.buttons?.restore ? 'expiredHelp' : 'draftClosed')}</p>}
         {v.status === 'error' && v.buttons?.restore && <p>{t('draftRetained')}</p>}
         {editing && editor && (
@@ -1097,7 +1152,6 @@ function Card({
             <p>{t('emptyTasks')}</p>
           ))}
         <Works v={v} t={t} onTask={openTask} busy={busy} />
-        {!complete && !compact && !asking && <Activity v={v} t={t} />}
         {v.credits !== undefined && (
           <div className="dly-balance">
             <div>
@@ -1156,7 +1210,7 @@ function Card({
             </div>
           </QuestionForm>
         )}
-        {owned && (v.buttons?.authorize || (v.fixed && v.required)) && (
+        {owned && (v.loginAttempt || v.buttons?.authorize || (v.fixed && v.required)) && (
           <Connect key={v.task_ref} v={v} session={session} t={t} refresh={refresh} />
         )}
         {((v.fixed && v.required) ||
@@ -1253,9 +1307,39 @@ export function registerCloud(ctx: any, t: Translate) {
           ...new Set([...dockRefs.values()].filter((r) => r.session === session).map((r) => r.ref)),
         ]),
       );
+      // A virtualized turn may never mount. Ask only for this session's live references.
+      const [found, setFound] = useState<{ session: string; mounted: string; refs: string[] }>();
+      const running = calls?.length ?? 0;
+      useEffect(() => {
+        if (!session) return;
+        let closed = false;
+        let timer: ReturnType<typeof setTimeout>;
+        async function discover() {
+          if (closed) return;
+          if (!document.hidden) {
+            try {
+              const next = await post('creation/view', { session: String(session), dock: true as const });
+              if (closed) return;
+              if (Array.isArray(next.refs)) {
+                setFound({ session, mounted: refs, refs: next.refs });
+                // A dismissed or retired ref must also disappear from a still-mounted turn.
+                for (const ref of JSON.parse(refs))
+                  if (!next.refs.includes(ref)) refreshers.forEach(wake => wake(session, ref));
+              }
+            } catch {
+              // A transient bridge failure must not unmount an open editor.
+            }
+          }
+          if (!closed) timer = setTimeout(discover, 5000);
+        }
+        void discover();
+        return () => { closed = true; clearTimeout(timer); };
+      }, [session, running, refs]);
       if (!session) return null;
       const waits = activeWaits(calls);
-      const active: string[] = JSON.parse(refs);
+      const current = found && found.session === session ? found : undefined;
+      const active = current?.mounted === refs ? current.refs :
+        [...new Set<string>([...JSON.parse(refs), ...(current?.refs ?? [])])];
       if (!waits.length && !active.length) return null;
       return (
         <div className="dly-dock">
@@ -1303,7 +1387,19 @@ export function registerCloud(ctx: any, t: Translate) {
         }
       }
     }
+    function localOffer(e: any) {
+      const message = e.data?.message;
+      return e.type === 'tool/result' && !message?.isError &&
+        (message?.toolName ?? message?.name ?? e.data?.name) === 'dongleya_audit_html' &&
+        Array.isArray(message?.content) && message.content.some((part: any) =>
+          part?.type === 'text' && typeof part.text === 'string' && auditOffer(part.text) !== undefined);
+    }
     function collect(cards: Timeline, e: any) {
+      if (localOffer(e)) {
+        const message = e.data.message;
+        const ref = auditKey(message, message.toolCallId ?? e.data.callId);
+        cards.set('local', { ref, localOffer: true, wasQuestion: false });
+      }
       const v = extract(e);
       if (v)
         cards.set(v.base_url + '/' + (v.task_id || v.task_ref), {
@@ -1317,7 +1413,7 @@ export function registerCloud(ctx: any, t: Translate) {
     c.uiConversation.events.register({
       kind,
       match(e: any) {
-        return extract(e) ? { id: String(e.data.turn), role: 'start' } : null;
+        return extract(e) || localOffer(e) ? { id: String(e.data.turn), role: 'start' } : null;
       },
       start(_: unknown, { event }: any) {
         return collect(new Map(), event);
@@ -1337,7 +1433,8 @@ export function registerCloud(ctx: any, t: Translate) {
         (p: any) => {
           const cards: Timeline | undefined = p.turn?.data?.get(kind);
           if (!cards || !p.sessionId) return null;
-          return [...cards.values()].map(({ ref, receipt, wasQuestion, questionRound }) => (
+          return [...cards.values()].map(({ ref, localOffer, receipt, wasQuestion, questionRound }) => localOffer ?
+            navigation() && <DraftSettings key="local" id={ref} session={p.sessionId} tail open={settings} t={p.t ?? t} /> : (
             <Tail
               settings={navigation()}
               key={p.sessionId + ref}

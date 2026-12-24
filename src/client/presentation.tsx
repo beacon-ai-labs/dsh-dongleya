@@ -68,6 +68,8 @@ export function Heading({
       <strong>{t(compact ? 'panelTitle' : headingKey(v.tool))}</strong>
       <span
         role="status"
+        aria-live="polite"
+        aria-atomic="true"
         className="dly-state"
         data-tone={working ? 'active' : done ? 'done' : warning ? 'warn' : 'quiet'}
       >
@@ -91,41 +93,6 @@ export function Heading({
         </button>
       )}
     </div>
-  );
-}
-
-export function Activity({ v, t }: { v: View; t: Translate }) {
-  const steps = v.progress ?? [];
-  const running = v.status === 'running' && !v.paused;
-  const current = running ? [...steps].reverse().find((step) => step.status === 'running') : undefined;
-  const summary = current?.name || t('activity');
-  if (!steps.length && !v.text) return null;
-  return (
-    <details className="dly-log">
-      <summary>
-        <Glyph name="down" />
-        <span>{summary}</span>
-        {steps.length > 0 && <small>{t('stepsCount', { count: steps.length })}</small>}
-      </summary>
-      <div className="dly-scroll" tabIndex={0} role="region" aria-label={t('activity')}>
-        {steps.map((p, i) => (
-          <div className="dly-step" key={i} data-step={p.status}>
-            {p.status === 'running' ? (
-              <i className="dly-spin" />
-            ) : (
-              <Glyph name={p.status === 'completed' ? 'check' : 'close'} />
-            )}
-            <span>{p.name}</span>
-            <small>
-              {t(
-                p.status === 'failed' ? 'stepFailed' : p.status === 'completed' ? 'completed' : 'stepRunning',
-              )}
-            </small>
-          </div>
-        ))}
-        {v.text && <p className="dly-text">{v.text}</p>}
-      </div>
-    </details>
   );
 }
 
@@ -160,11 +127,14 @@ function Thumbnail({ src, kind, title, t }: { src?: string; kind: string; title:
 }
 export function Works({ v, t, onTask, busy }: { v: View; t: Translate; onTask?: (task: string) => void; busy: boolean }) {
   const items = v.works ?? [];
+  const finished = v.status === 'completed' && v.task_id && !v.works_unavailable;
   return (
     <>
       {(v.works_unavailable || (v.status === 'completed' && !items.length)) && (
         <p className="dly-note">{t(v.result_kind === 'text' ? 'textOnly' : v.result_kind === 'empty' ? 'emptyResult' : 'missingWorks')}</p>
       )}
+      {v.status === 'completed' && v.result_kind === 'text' && v.text &&
+        <p className="dly-text">{v.text}</p>}
       {!items.length && !v.works_unavailable && v.status === 'works' && <p>{t('emptyCloud')}</p>}
       {items.length > 0 && (
         <div className="dly-works" role="list" aria-label={t('results')}>
@@ -182,7 +152,9 @@ export function Works({ v, t, onTask, busy }: { v: View; t: Translate; onTask?: 
                   kind={w.display_content_type || w.type}
                 />
                 <div className="dly-work-copy">
-                  <strong title={w.title}>{w.title}</strong>
+                  <strong title={w.title} className={finished ? 'dly-ready' : undefined}>
+                    {finished ? t(w.published ? 'workReady' : 'draftReady', { title: w.title }) : w.title}
+                  </strong>
                   <small>
                     {kind} <span aria-hidden="true">·</span>{' '}
                     {w.published ? t('publishedCloud') : t('draftCloud')}

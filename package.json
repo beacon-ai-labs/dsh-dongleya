@@ -1,7 +1,7 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.2.1",
-  "description": "懂了鸭互动创作 · Dongleya for DSH。懂了鸭团队出品。本地制作互动课件无需登录懂了鸭，连接账号后可上传草稿或使用云端创作。Build interactive courseware locally without a Dongleya login. Optional uploads and cloud creation by Dongleya.",
+  "version": "0.2.2",
+  "description": "懂了鸭互动创作 · Dongleya for DSH。懂了鸭团队出品，支持云端创作和本地制作。教师可制作月相变化、物理实验和几何演示互动课件。本地无需登录懂了鸭，可选上传私有草稿。Create interactive lessons on moon phases, physics experiments and geometry with Dongleya. Cloud creation or local HTML with optional draft uploads.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -44,8 +44,8 @@
     "catalog": {
       "category": "tools",
       "summary": {
-        "en": "Interactive courseware, 3D demos, games and picture books for DSH by the Dongleya team. Create locally without a Dongleya login. Connect for optional draft uploads and cloud creation.",
-        "zh": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。制作互动课件、3D 演示、知识小游戏和绘本，本地创作无需登录懂了鸭。连接账号后可上传草稿或选择云端创作。"
+        "en": "Interactive courseware for DSH by the Dongleya team. Teach moon phases, physics experiments and geometry with interactive simulations, 3D demos, games and picture books. Ask Dongleya for cloud creation or work locally without a Dongleya login, with optional draft uploads.",
+        "zh": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。教师备课可制作月相变化、物理实验、几何演示等互动课件，也能做 3D 演示、知识小游戏和绘本。点名懂了鸭优先云端创作，本地制作无需登录懂了鸭，可选上传私有草稿。"
       },
       "capabilities": [
         "tools",
@@ -138,7 +138,29 @@
     "interactive courseware",
     "cloud creation",
     "interactive lessons",
-    "interactive HTML"
+    "interactive HTML",
+    "教师备课",
+    "课堂演示",
+    "教学演示",
+    "制作课件",
+    "月相变化",
+    "物理实验",
+    "几何演示",
+    "科学实验",
+    "lesson planning",
+    "classroom demonstrations",
+    "moon phases",
+    "lunar phases",
+    "physics experiments",
+    "geometry demonstrations",
+    "science simulations",
+    "offline HTML",
+    "静态检查",
+    "免登录",
+    "云端草稿",
+    "cloud preview",
+    "本地制作",
+    "云端生成"
   ],
   "author": "Dongleya (beacon-ai-labs)",
   "license": "MIT",

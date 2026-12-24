@@ -123,7 +123,7 @@ export function auditHtmlContent(
     warnings.push({
       level: 'warn',
       code: 'possible_fixed_1440_canvas',
-      message: '检测到疑似固定 1440×810 或整页缩放样式，懂了鸭手机端（352×447 / 390×753）建议采用自适应流式布局。',
+      message: '疑似固定画布或整页缩放。请用自适应布局，先检查手机 390×844 和电脑 1440×810。另测 352×447，确保关键操作与反馈仍可见、可用。',
     });
   }
 

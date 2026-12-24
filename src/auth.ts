@@ -35,6 +35,7 @@ export interface StoredAuthorization {
 
 export interface BrowserLoginChallenge {
   attemptId: string;
+  ownerRef?: string;
   requested: Scope[];
   extend?: boolean;
   required?: Scope;
@@ -82,6 +83,7 @@ interface Retired {
 type SiteGrant = {
   candidate?: StoredAuthorization;
   lastAttempt?: string;
+  lastConnectionId?: string;
   retired?: Retired[];
   manualRevoke?: boolean;
   activity?: Activity[];
@@ -124,6 +126,8 @@ const loginErrorMessages = {
   login_denied: '你已取消懂了鸭登录授权，如需继续可重新授权。',
   login_incomplete: '懂了鸭浏览器授权未完成，请重试。',
 } as const;
+
+export class ProfileUnavailable extends Error {}
 
 export class LoginAttemptError extends Error {
   readonly code: keyof typeof loginErrorMessages;
@@ -306,10 +310,13 @@ export class DongleyaAuthorization {
     redirectUri: string,
     deviceLabel?: string,
     signal?: AbortSignal,
-    options: { scopes?: Scope[]; extend?: boolean; required?: Scope; expected?: string; allowDetach?: boolean } = {},
+    options: { ownerRef?: string; scopes?: Scope[]; extend?: boolean; required?: Scope; expected?: string; allowDetach?: boolean } = {},
   ) {
     const current = (await this.readStored()) ? await this.connection() : undefined;
-    if ((options.required || options.extend) && (!current || current.connectionId !== options.expected)) {
+    if (
+      (options.ownerRef && current?.connectionId !== options.expected) ||
+      ((options.required || options.extend) && (!current || current.connectionId !== options.expected))
+    ) {
       throw new LoginAttemptError('connection_changed');
     }
     const requested = requestedScopes([
@@ -337,6 +344,7 @@ export class DongleyaAuthorization {
       if (pending?.exchanging && pending.expiresAt > Date.now()) throw new LoginAttemptError('login_incomplete');
       if (
         pending?.attemptId &&
+        pending.ownerRef === options.ownerRef &&
         pending.expiresAt > Date.now() + 15000 &&
         pending.redirectUri === redirectUri &&
         pending.previous === current?.connectionId &&
@@ -362,6 +370,7 @@ export class DongleyaAuthorization {
       if (requested.length) url.searchParams.set('scope', requested.join(' '));
       const browser: BrowserLoginChallenge = {
         attemptId: randomUUID(),
+        ownerRef: options.ownerRef,
         state,
         verifier,
         redirectUri,
@@ -398,13 +407,14 @@ export class DongleyaAuthorization {
     this.schedule();
   }
 
-  private async profile(auth: StoredAuthorization) {
+  async profile(auth: StoredAuthorization) {
     const res = await fetch(this.baseUrl + '/api/oauth/dsh/whoami', {
       headers: { 'X-Agent-Token': auth.accessToken },
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
-    });
+    }).catch(() => { throw new ProfileUnavailable(); });
+    if (res.status >= 500 || res.status === 429) throw new ProfileUnavailable();
     const body = await res.json();
     if (
       !res.ok ||
@@ -511,6 +521,7 @@ export class DongleyaAuthorization {
             activity: [],
             loginError: undefined,
             lastAttempt: b.attemptId,
+            lastConnectionId: fresh.connectionId,
           },
           old,
         );
@@ -588,6 +599,18 @@ export class DongleyaAuthorization {
       connectionId: randomUUID(),
       optionalScopes: parseScopes(data.scope),
     };
+  }
+
+  // Read the attempt and its grant together. A different login cannot complete this card.
+  async cardGrant(attempt: string) {
+    const g = await this.read();
+    if (g.browser?.attemptId === attempt && g.browser.expiresAt > Date.now()) return;
+    if (g.browser || g.lastAttempt !== attempt) throw new LoginAttemptError('login_expired');
+    if (g.loginError) throw new LoginAttemptError(g.loginError);
+    const auth = g.authorization;
+    if (!auth?.connectionId || auth.connectionId !== g.lastConnectionId || auth.expiresAt <= Date.now())
+      throw new LoginAttemptError('connection_changed');
+    return auth;
   }
 
   async waitForBrowserAuthorization(timeoutMs: number, signal?: AbortSignal, attempt?: string): Promise<boolean> {

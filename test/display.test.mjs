@@ -8,6 +8,7 @@ const {
   dictionaries,
   contentLabel,
   atComposer,
+  creationPhase,
   needsWebContext,
   headingKey,
   siteBadge,
@@ -162,4 +163,47 @@ test('questions direct the user to check referenced files even when mentioned on
     assert.ok(needsWebContext([{ ...base, question: value }]));
     assert.ok(needsWebContext([base, { ...base, options: [{ label: 'Read', description: value }] }]));
   }
+});
+
+test('confirmation and recovery stay accessible outside the tool log', () => {
+  for (const [status, action] of [
+    ['login_required', 'authorize'], ['scope_required', 'authorize'],
+    ['pending_confirmation', 'confirmCreate'], ['confirmation_expired', 'restore'],
+  ]) {
+    const v = { status, tool: 'create_task', buttons: { [action]: 'owner' } };
+    assert.ok(atComposer(v), status);
+    assert.equal(atComposer({ ...v, historyOnly: true }), false);
+  }
+});
+
+test('only the latest reliable activity determines the phase', () => {
+  const progress = Array(4).fill({ name: '加载技能', status: 'completed' });
+  const phase = () => creationPhase({ progress, text: '好嘞' });
+  assert.equal(phase(), 'preparing');
+  for (const [name, status, expected] of [
+    ['读取设计参考', 'running', 'preparing'], ['新建文件', 'failed', 'creating'],
+    ['新建文件', 'failed', 'creating'], ['编辑文件', 'running', 'making'],
+    ['预览检查', 'completed', 'checkingWork'], ['unknown', 'running', 'creating'],
+  ]) {
+    progress.push({ name, status });
+    assert.equal(phase(), expected);
+    assert.ok(zh(expected) && en(expected));
+  }
+});
+
+test('dock keeps uncertain and recoverable submissions until dismissed', () => {
+  for (const v of [{ status: 'outcome_unknown' }, { status: 'error', buttons: { restore: 'a' } },
+    { status: 'login_required', unresolved: true }, { status: 'completed', notice: true }]) {
+    assert.equal(atComposer(v), true);
+    assert.equal(atComposer({ ...v, dockHidden: true }), false);
+  }
+});
+
+test('optional local audit marker is removed at the start or on its own line', async () => {
+  const { auditOffer } = await modules('client/display');
+  const marker = '[dongleya-card]{"status":"local_ready"}';
+  assert.equal(auditOffer(marker), '');
+  assert.equal(auditOffer('OK\n' + marker), 'OK');
+  assert.equal(auditOffer('OK' + marker), undefined);
+  assert.equal(auditOffer('OK\n' + marker.slice(0,-1)), undefined);
 });
