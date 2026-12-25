@@ -52,8 +52,8 @@
         "zh": "懂了鸭互动创作"
       },
       "description": {
-        "en": "Interactive courseware for DSH by the Dongleya team. Teach moon phases, physics experiments and geometry with interactive simulations, 3D demos, games and picture books. Ask Dongleya for cloud creation or work locally without a Dongleya login, with optional draft uploads.",
-        "zh": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。教师备课可制作月相变化、物理实验、几何演示等互动课件，也能做 3D 演示、知识小游戏和绘本。点名懂了鸭优先云端创作，本地制作无需登录懂了鸭，可选上传私有草稿。"
+        "en": "The official DSH plugin for AhaDuck (Dongleya), an AI companion for young learners. Describe an idea in your own words to create interactive courseware, simulations, science experiments, 3D demos, educational games and interactive picture books. Explore on your own, learn as a family or teach a class. Connect your account and confirm your request to create in the cloud. Your work is saved as a private draft by default. You can also create HTML5 projects locally without signing in to Dongleya.",
+        "zh": "青少年 AI 伙伴「懂了鸭」的官方 DSH 插件。用日常语言把想法变成互动课件、交互模拟、科学实验、3D 演示、知识小游戏和互动绘本，适合学习探索、亲子共学与教学演示。连接账号并确认需求后即可云端创作，作品默认保存为私有草稿。也支持本地制作 HTML5，无需登录懂了鸭。"
       },
       "icon": "./assets/icon-180.png",
       "author": "Dongleya (beacon-ai-labs)",
