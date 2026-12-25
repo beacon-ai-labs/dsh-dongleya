@@ -1,22 +1,38 @@
-# dsh-dongleya
+# AhaDuck Interactive Creation (dsh-dongleya)
 
 [中文](README.zh.md) | English
 
-A **DeepSeek Harness (DSH)** plugin by the [Dongleya](https://dongleya.qq.com) team. Build interactive courseware, 3D demos, educational games and picture books locally without a Dongleya login. Connect your account for optional HTML draft uploads, browser previews and cloud creation. DSH model charges may still apply.
+**Turn curiosity and ideas into interactive experiences you can explore hands-on.**
 
-[Installation](#installation) · [Cloud creation](#cloud-creation) · [Featured creations](#featured-creations) · [Tools](#tools)
+[AhaDuck (Dongleya)](https://dongleya.qq.com) is an AI companion for young learners. This is the official AhaDuck plugin for **DeepSeek Harness (DSH)**.
+
+Describe your ideas in everyday language and create interactive courseware, simulations, science experiments, 3D demos, educational games and interactive picture books. Explore new concepts, create together as a family or bring a lesson to life.
+
+Connect your Dongleya account and confirm your request to start creating in the cloud. Your creations are saved as private drafts by default. You decide whether to publish them. You can also create editable HTML5 projects locally without signing in to Dongleya.
+
+[Installation](#installation) · [Quick start](#quick-start) · [Featured creations](#featured-creations) · [Cloud creation](#cloud-creation) · [Tools](#tools)
 
 ## Quick start
 
-For lesson planning, try interactive simulations of moon phases, physics experiments or geometry demonstrations. Naming Dongleya for a new work gives cloud creation priority. It sends only the brief and does not upload local files. Ask for local, offline or editable HTML when you prefer it.
+In DSH, tell AhaDuck what you want to create, who it is for and how you want people to interact with it. Replace `[topic]` with a question you want to explore.
 
-| Goal | Try this prompt | Access |
+> Use Dongleya to create an interactive science activity about [topic] for third graders. Let children make a prediction, experiment and discover whether their prediction was right.
+
+When you explicitly ask Dongleya to create something new, the plugin prioritizes cloud creation.
+
+1. **Describe your idea.** Share the topic, audience and interactions, or let Dongleya choose a suitable format.
+2. **Confirm your request.** The first time you use cloud creation, connect your account and grant access. Review the brief and credit notice on the card, then select **Confirm and create**.
+3. **Explore your creation.** Follow progress on the chat card. Once your work is ready, select **Open work** to explore, edit or publish it in your browser.
+
+### More ways to create
+
+| Goal | Example prompt | Access |
 | --- | --- | --- |
-| Create locally | Build an editable fractions lesson locally in HTML. Let me drag a slider to change the denominator and see a circle split into equal parts. | No Dongleya sign-in required |
-| Upload existing HTML | Check `index.html` in the current folder, upload it to Dongleya as a draft and give me a preview link. | Connect your account |
-| Create in the cloud (v0.2.0+) | Use Dongleya to simulate moon phases. Let students drag a date slider to see the Moon change. | Cloud creation |
+| Cloud creation | Use Dongleya to turn this concept into a hands-on interactive experience. | Cloud creation permission |
+| Local creation | Create an editable HTML5 project that runs offline. | No Dongleya sign-in required |
+| Save existing work | Check `index.html` in the current folder and upload it to Dongleya as a private draft. | Connected Dongleya account |
 
-**Generating, revising and submitting answers may use creation credits from your connected Dongleya account.** After signing in, you still confirm each creation request. Your work stays private until you publish it on the Dongleya website.
+Cloud creation sends only your text brief. It does not automatically upload local files. **Generating, revising and submitting answers may use creation credits from your connected Dongleya account.** DSH model charges are separate.
 
 ## Featured creations
 
@@ -93,7 +109,17 @@ When you connect from a new creation card, return to the original chat. After ve
 2. **Follow progress.** Generation starts only after you confirm. Supported clients show the card near the input or at the end of the turn even with tool details collapsed. Confirm once to submit and track the task where permitted. If Dongleya asks a question, answer on the card and choose **Submit and continue**. During generation, select **More** to open the task online or open the creation panel in supported DSH clients.
 3. **Open your work.** The live card shows the confirmed title and result. An earlier chat message can predate the result. Select **Open work** on the result card. Sign in to the same account in your browser to view, edit or publish. In the panel, switch between **Session tasks** and **My works** to find a work. Opening the panel does not download draft source.
 
-**How do long tasks work?** After confirmation or **Continue tracking**, the plugin waits for up to five long polls or 260 seconds. If the same round is still running, background checks follow at 30, 60 and then 120 second intervals for up to 15 checks or 30 minutes. Rate limits can extend the interval. Return to this chat for questions or results. Checking a completed task can finish saving its work. Tracking ends when the plugin exits, the connection changes or the limit is reached. Up to two tasks can use long polls and eight can be tracked in the background at a time. If the work is missing from a completion receipt, the plugin can check again after two seconds and then four seconds within the tracking limits.
+**How do long tasks work?** If your creation is still in progress after the initial wait, the plugin checks periodically in the background. Return to the original chat for questions or results. Tracking ends when the plugin exits, the connection changes or the limit is reached. Checking a completed task can finish saving your work.
+
+<details>
+<summary>View polling intervals, time limits and concurrent task limits</summary>
+
+- After confirmation or **Continue tracking**, the plugin waits for up to five long polls or 260 seconds in the foreground.
+- If the same round is still running, the plugin checks in the background after 30 seconds, then 60 seconds, then every 120 seconds, for up to 15 checks or 30 minutes. Rate limits can extend these intervals.
+- The plugin can track up to two tasks in the foreground and eight in the background at a time.
+- If a task is complete but the work is unavailable, the plugin can check twice more within the tracking limits, waiting two seconds and then four seconds.
+
+</details>
 
 **Where are notifications?** In hosts that support cards above the chat input, return to the same chat for pending confirmations, submission issues and results. **Dismiss notification** hides the reminder. It keeps the work and does not cancel or resubmit a task.
 
