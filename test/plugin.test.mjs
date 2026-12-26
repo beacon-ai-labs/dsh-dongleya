@@ -313,7 +313,7 @@ test('owner routes handle DSH bridge origins, reject cross-site and never expose
 
 test('browser upgrade uses the actual missing permission, preserves old grant until verified and never replays a write', async (t) => {
   const { randomUUID } = await import('node:crypto');
-  const { credentials, stored } = await import('./cloud-fixtures.mjs');
+  const { credentials, stored, deviceFields } = await import('./cloud-fixtures.mjs');
   const old = stored(),
     fresh = stored();
   const { ctx, registeredTools, registeredRoutes, registeredFetchHandlers } = createMockCtx('.');
@@ -340,7 +340,7 @@ test('browser upgrade uses the actual missing permission, preserves old grant un
       return Response.json({
         success: true,
         data: {
-          access_token: fresh.accessToken,
+          ...deviceFields(fresh), access_token: fresh.accessToken,
           token_id: fresh.tokenId,
           expires_in: 600,
           user: fresh.user,
@@ -658,7 +658,7 @@ test('a connected host gets an immediate end_turn and a separate owner confirmat
   clearTimeout(timer);
   assert.equal(result.status, 'pending_confirmation');
   assert.equal(result.next_action, 'end_turn');
-  assert.match(tool.output.render({}, result)[0].text.split('\n')[0], /尚未开始生成.*确认并生成/);
+  assert.match(tool.output.render({}, result)[0].text.split('\n')[0], /若.*等待确认.*确认并生成.*进度和结果/);
   assert.doesNotMatch(JSON.stringify(result), /月相|nonce|buttons/);
   ctrl.abort();
   const post = async (path, data) => {
@@ -686,4 +686,56 @@ test('a connected host gets an immediate end_turn and a separate owner confirmat
     nonce: done.buttons.dismissNotice })).status, 200);
   assert.deepEqual(await discover('s'), { refs: [] });
   assert.deepEqual(writes, ['create_task', 'wait_task', 'wait_task']);
+});
+
+test('owner routes expose the current site on failed check and revoke, and observe account changes without remote reads', async t => {
+  const { credentials, stored, deviceFields } = await import('./cloud-fixtures.mjs');
+  const auth = stored();
+  auth.connectionId = 'first-connection';
+  auth.device = { uncertain: true, grantId: 'device', expiresAt: Date.now() + 7200000,
+    refreshToken: deviceFields(auth).refresh_token };
+  const { ctx, registeredFetchHandlers, registeredTools } = createMockCtx('.');
+  ctx.credentials = credentials({ authorization: auth });
+  const cleanup = [];
+  ctx.effect = (fn, name) => {
+    if (name !== 'dongleya: updater') cleanup.push(fn());
+  };
+  t.after(() => cleanup.forEach(dispose => dispose?.()));
+  apply(ctx, { site: { get: () => 'production' }, token: '', registerSkill: false });
+  const remote = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  async function post(path, body, status = 200) {
+    const host = '127.0.0.1:19999';
+    const handler = registeredFetchHandlers.find(h => h.path === '/api/dongleya/' + path);
+    const response = await handler.fetch(new Request('http://dsh.internal' + handler.path, {
+      method: 'POST', headers: { 'content-type': 'application/json', host, origin: 'http://' + host },
+      body: JSON.stringify(body),
+    }));
+    assert.equal(response.status, status);
+    return response.json();
+  }
+  const base = 'https://dongleya.qq.com';
+  const error = await post('login', { action: 'check' }, 409);
+  assert.equal(error.code, 'reconnectDevice');
+  assert.equal(error.base_url, base);
+  const dock = async () => (await post('creation/view', { session: 'chat', dock: true, watch: true })).accountRevision;
+  const original = await dock();
+  assert.match(original, /^[0-9a-f]{64}$/);
+  ctx.credentials.peek().authorization.accessToken = stored().accessToken;
+  assert.equal(await dock(), original);
+  ctx.credentials.peek().authorization.optionalScopes = ['creation:read'];
+  const changed = await dock();
+  assert.notEqual(changed, original);
+  ctx.credentials.peek().authorization.connectionId = 'second-connection';
+  const other = await dock();
+  assert.notEqual(other, changed);
+  assert.equal(remote.mock.callCount(), 0);
+  const logout = await post('login', { action: 'logout' });
+  assert.equal(logout.revoked, false);
+  assert.equal(logout.base_url, base);
+  const signedOut = await dock();
+  assert.notEqual(signedOut, other);
+  ctx.credentials.peek().authorization = { ...auth, connectionId: 'third-connection' };
+  assert.notEqual(await dock(), signedOut);
+  await registeredTools.get('dongleya_logout').execute({}, { signal: new AbortController().signal });
+  assert.equal(await dock(), signedOut);
 });

@@ -387,6 +387,7 @@ export interface View extends Result {
   loginAttempt?: string;
   loginIssue?: string;
   historyOnly?: boolean;
+  waitingMs?: number;
   modes?: string[];
   confirmUntil?: number;
   confirmRemainingMs?: number;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { site, redirect, modules, credentials, stored, callback } from './cloud-fixtures.mjs';
+import { deviceFields, site, redirect, modules, credentials, stored, callback } from './cloud-fixtures.mjs';
 
 const { DongleyaAuthorization } = await modules('auth');
 
@@ -19,21 +19,28 @@ test('旧连接有效时仍须等待本次回调，取消后旧连接继续可�
 
 function remote(t, old, fresh, scope, revokeFails = false) {
   const revoked = [];
+  const fields = deviceFields(fresh);
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const token = options.headers['X-Agent-Token'];
     if (url.endsWith('/revoke')) {
-      revoked.push(token);
+      if (options.body) {
+        const body = JSON.parse(options.body);
+        assert.equal(token, undefined);
+        assert.deepEqual(Object.keys(body).sort(), ['client_id', 'refresh_token']);
+        assert.ok(body.refresh_token === fields.refresh_token);
+        revoked.push(fresh.accessToken);
+      } else revoked.push(token);
       return Response.json({ success: !revokeFails }, { status: revokeFails ? 503 : 200 });
     }
     if (url.endsWith('/token'))
       return Response.json({
         success: true,
         data: {
-          access_token: fresh.accessToken,
+          ...fields, access_token: fresh.accessToken,
           token_id: fresh.tokenId,
           user: fresh.user,
           expires_in: 600,
-          scope,
+          scope: scope ?? 'content_asset:read content_asset:write',
         },
       });
     const account = token === old.accessToken ? old : fresh;
@@ -162,6 +169,35 @@ for (const scope of ['works:read', 'creation:read', 'works:read creation:read'])
     const accepted = scope === 'works:read creation:read';
     assert.equal(result, accepted ? 'success' : 'callback_error');
     assert.ok((await auth.token()) === (accepted ? fresh : old).accessToken);
+    assert.equal(!!(await auth.connection()).device, accepted);
     assert.ok(revoked.length === 1 && revoked[0] === (accepted ? old : fresh).accessToken);
   });
 }
+
+test('login errors expose only the validated management origin and an explicit account check clears visible data', async t => {
+  const { requestLogin, accountChanged } = await modules('client/login');
+  const previous = globalThis.window;
+  const target = new EventTarget();
+  globalThis.window = target;
+  t.after(() => previous === undefined ? delete globalThis.window : globalThis.window = previous);
+  let notifications = 0;
+  target.addEventListener(accountChanged, () => notifications++);
+  let response;
+  t.mock.method(globalThis, 'fetch', async () => response);
+  for (const base_url of [site, 'https://other.invalid', 'javascript:void(0)', site + '/other', 'http://remote.invalid']) {
+    response = Response.json({ code: 'reconnectDevice', base_url }, { status: 409 });
+    await assert.rejects(requestLogin('check', site), error => {
+      assert.equal(error.baseUrl, base_url === site ? site : undefined);
+      return error.code === 'reconnectDevice';
+    });
+  }
+  response = Response.json({ status: 'signed_in', base_url: site });
+  await requestLogin('check');
+  assert.equal(notifications, 0);
+  response = Response.json({ status: 'signed_in', base_url: site });
+  await requestLogin('check', site);
+  assert.equal(notifications, 1);
+  response = Response.json({ status: 'signed_out', revoked: false, base_url: site });
+  assert.equal((await requestLogin('logout', site)).base_url, site);
+  assert.equal(notifications, 2);
+});

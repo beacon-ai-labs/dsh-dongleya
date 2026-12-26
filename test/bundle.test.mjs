@@ -42,6 +42,7 @@ for (const extended of [true, false])
   test('browser bundle registers tools with optional UI ' + extended, () => {
     let plugin;
     const rows = [];
+    const views = new Map();
     const events = [];
     runInNewContext(readFileSync('lib/client.js', 'utf8'), {
       URL,
@@ -50,7 +51,7 @@ for (const extended of [true, false])
           load({ factory }) {
             plugin = factory((name) => {
               assert.ok(['react', 'react/jsx-runtime'].includes(name));
-              return {};
+              return name === 'react' ? {} : { jsx: (type, props, key) => ({ type, props, key }) };
             });
           },
         },
@@ -64,7 +65,8 @@ for (const extended of [true, false])
         inject(name, fn) {
           fn();
         },
-        register(item) {
+        register(item, render) {
+          if (item.name === 'tool.call.toolview') views.set(item.key, render);
           rows.push(item);
         },
       },
@@ -123,6 +125,12 @@ for (const extended of [true, false])
           },
         },
       });
+      const toolView = views.get('dongleya_wait_task');
+      const running = toolView({ sessionId: 'ab', callId: 'c', phase: 'running' });
+      const done = toolView({ sessionId: 'ab', callId: 'c', phase: 'result', block: event('a').data.message });
+      assert.equal(running.key, done.key);
+      assert.equal(done.props.refId, 'a');
+      assert.notEqual(done.key, toolView({ sessionId: 'a', callId: 'bc', phase: 'running' }).key);
       assert.equal(projection.match(event('a')).id, '1');
       const state = projection.start(null, { event: event('a') });
       const ask = projection.update({ state }, { event: event('q', { status: 'needs_input', round_id: 'q1' }) });
@@ -144,3 +152,89 @@ for (const extended of [true, false])
       assert.equal(projection.match({ type: 'tool/result', data: { message: { content: [] } } }), null);
     }
   });
+
+test('dock ignores late results across account changes and keeps a single polling timer', async t => {
+  const { deferred } = await import('./cloud-fixtures.mjs');
+  const window = new EventTarget();
+  const document = new EventTarget();
+  const event = 'dongleya:account-changed';
+  const pending = [];
+  const timers = new Set();
+  const published = [];
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let notifications = 0;
+  window.addEventListener(event, () => notifications++);
+  let dock, plugin;
+  // Run the registered input dock's effect with a controllable bridge and clock.
+  const react = {
+    useRef: current => ({ current }),
+    useState: () => [undefined, value => published.push([...value.refs])],
+    useSyncExternalStore: (_, snapshot) => snapshot(),
+    useEffect(fn) { t.after(fn()); },
+  };
+  window.__ModuleLoader__ = { load({ factory }) {
+    plugin = factory(name => name === 'react' ? react : { jsx: (type, props) => type(props) });
+  } };
+  runInNewContext(readFileSync('lib/client.js', 'utf8'), {
+    URL, window, document, Event,
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    fetch() {
+      const request = deferred();
+      pending.push(revision => request.resolve(revision
+        ? Response.json({ refs: [revision], accountRevision: revision })
+        : new Response(null, { status: 503 })));
+      return request.promise;
+    },
+  });
+  plugin.apply({
+    locale: { bind: () => key => key }, configForms: { get: () => ({}) }, effect() {},
+    inject(deps, fn) { if (deps.includes('uiConversation')) fn(this); },
+    uiConversation: { events: { register() {} } },
+    slots: {
+      inject(_, fn) { fn(); },
+      register(item, render) { if (item.id === 'dongleya-progress') dock = render; },
+    },
+  });
+  dock({ sessionId: 's', useChat: f => f({ legacy: { runningCalls: [] } }) });
+  pending.shift()('first');
+  await flush();
+  const poll = () => document.dispatchEvent(new Event('visibilitychange'));
+  poll();
+  const old = pending.shift();
+  window.dispatchEvent(new Event(event));
+  assert.equal(pending.length, 1, 'the new account must not reuse the pending old request');
+  pending.shift()('second');
+  await flush();
+  old('first');
+  await flush();
+  assert.deepEqual(published, [['first'], ['second']]);
+  assert.equal(timers.size, 1);
+  poll();
+  pending.shift()('second');
+  await flush();
+  assert.equal(notifications, 1, 'the next poll must not clear the newly opened editor');
+  poll();
+  pending.shift()('third');
+  await flush();
+  assert.equal(notifications, 2, 'a later external account change still clears results');
+  if (pending.length) pending.shift()('third');
+  await flush();
+  assert.equal(timers.size, 1);
+  assert.deepEqual(published.at(-1), ['third']);
+
+  // A failed old request cannot unlock or schedule over a pending replacement.
+  poll();
+  const staleFailure = pending.shift();
+  window.dispatchEvent(new Event(event));
+  staleFailure();
+  await flush();
+  assert.equal(timers.size, 0);
+  poll();
+  assert.equal(pending.length, 1);
+  pending.shift()('fourth');
+  await flush();
+  assert.equal(notifications, 3);
+  assert.deepEqual(published.at(-1), ['fourth']);
+  assert.equal(timers.size, 1);
+});

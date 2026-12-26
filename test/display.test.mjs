@@ -9,6 +9,7 @@ const {
   contentLabel,
   atComposer,
   creationPhase,
+  waitingTime,
   needsWebContext,
   headingKey,
   siteBadge,
@@ -28,6 +29,14 @@ const translate =
     dictionaries[locale][key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const zh = translate('zh'),
   en = translate('en');
+
+test('elapsed time is measured in minutes and seconds and never estimated', () => {
+  assert.equal(waitingTime(undefined), undefined);
+  assert.equal(waitingTime(-1), undefined);
+  assert.equal(waitingTime(0), '0:00');
+  assert.equal(waitingTime(61999), '1:01');
+  assert.equal(waitingTime(1800000), '30:00');
+});
 
 test('creation and work types are readable in both languages, including fallback formats', () => {
   assert.equal(contentModes.length, 10);
@@ -206,4 +215,18 @@ test('optional local audit marker is removed at the start or on its own line', a
   assert.equal(auditOffer('OK\n' + marker), 'OK');
   assert.equal(auditOffer('OK' + marker), undefined);
   assert.equal(auditOffer('OK\n' + marker.slice(0,-1)), undefined);
+});
+
+test('answer submission and fetched historical text describe what the owner is seeing', async () => {
+  const { submissionMessage, textResultMessage } = await modules('client/display');
+  const v = { tool: 'create_task', status: 'submitting' };
+  assert.equal(submissionMessage(v), 'confirmSent');
+  const answer = submissionMessage({ ...v, questions: [{ id: 'q' }] });
+  assert.equal(answer, 'answerSent');
+  assert.match(zh(answer), /回答/);
+  assert.match(en(answer), /answer/);
+  const history = { status: 'completed', result_kind: 'text', historyOnly: true };
+  assert.equal(textResultMessage(history), 'historyText');
+  assert.equal(textResultMessage({ ...history, text: 'reply' }), 'textOnly');
+  assert.equal(textResultMessage({ ...history, historyOnly: false }), 'textOnly');
 });

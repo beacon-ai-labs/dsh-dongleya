@@ -3,6 +3,9 @@ import {
   atComposer,
   auditOffer,
   creationPhase,
+  waitingTime,
+  submissionMessage,
+  textResultMessage,
   needsWebContext,
   panelStart,
   showLibrary,
@@ -19,6 +22,7 @@ import {
 import { Glyph, Heading, Works } from './presentation';
 import {
   activeWaits,
+  cloudResult,
   answerSlot,
   displaySlots,
   receiptFor,
@@ -30,11 +34,11 @@ import {
 import { answers, page, type View, type Action, type Question } from '../cloud';
 import { scopes, toolScopes } from '../scopes';
 import { dictionaries, localeNamespace, type Translate, type MessageKey } from './i18n';
-import { requestLogin, safeAuthorizeUrl, loginErrorKey, LoginRequestError } from './login';
+import { accountChanged, clearVisibleResults, requestLogin, safeAuthorizeUrl, loginErrorKey, LoginRequestError } from './login';
 
-type DockRefs = { refs: string[] };
+type DockRefs = { refs: string[]; accountRevision?: string };
 const pending = new Map<string, Promise<View | DockRefs>>();
-export function post(path: 'creation/view', params: { session: string; dock: true }): Promise<DockRefs>;
+export function post(path: 'creation/view', params: { session: string; dock: true; watch: true }): Promise<DockRefs>;
 export function post(path: string, params: object): Promise<View>;
 export async function post(path: string, params: object): Promise<View | DockRefs> {
   const body = JSON.stringify(params);
@@ -429,6 +433,7 @@ type Props = {
   wasQuestion?: boolean;
   questionRound?: string;
   phase?: string;
+  resultRevision?: number;
   saved?: Receipt;
   dock?: boolean;
 };
@@ -438,6 +443,15 @@ function Panel({ refId, session, t, saved, settings }: Props) {
   const [failed, fail] = useState(false);
   const [busy, lock] = useState(false);
   const [attempt, retry] = useState(0);
+  useEffect(() => {
+    function clear() {
+      change(undefined);
+      search('');
+      retry(n => n + 1);
+    }
+    window.addEventListener(accountChanged, clear);
+    return () => window.removeEventListener(accountChanged, clear);
+  }, []);
   useEffect(() => {
     let live = true;
     post('creation/view', { ref: refId, session })
@@ -686,7 +700,13 @@ function BriefEditor({
 }
 
 // An action in the dock must also wake a resting turn tail or sidebar.
-const refreshers = new Set<(session: string, ref: string) => void>();
+// Share the click immediately. Only the service can report acceptance or a result.
+const confirmingCards = new Set<string>();
+const refreshers = new Set<(session: string, ref: string, round?: string) => void>();
+function completedRound(v?: View) {
+  if (v?.status === 'completed' && v.task_id && v.round_id)
+    return JSON.stringify([v.base_url, v.task_id, v.round_id]);
+}
 
 function Card({
   settings,
@@ -704,39 +724,66 @@ function Card({
   wasQuestion,
   questionRound,
   phase,
+  resultRevision,
   saved,
   dock,
 }: Props) {
   const [live, set] = useState<View>();
   const [sending, lock] = useState(false);
   const [consumed, remember] = useState<{ ref: string; revision: number }>();
-  const [confirming, confirm] = useState(false);
+  const confirmKey = JSON.stringify([session, live?.task_ref, live?.revision]);
+  const confirming = useSyncExternalStore(subscribe, () => confirmingCards.has(confirmKey));
   const busy = sending || !!(consumed && consumed.ref === live?.task_ref && consumed.revision === live.revision);
   const [error, show] = useState<MessageKey>();
   const [tick, rerender] = useState(0);
-  const [focus, select] = useState(refId);
+  const [selected, select] = useState<string>();
+  const focus = selected ?? refId;
+  const loginAttempt = useRef<string | undefined>(undefined);
+  const generation = useRef(0);
   const [editor, edit] = useState<BriefDraft>();
   const [parent, back] = useState<string>();
   const [verified, verify] = useState<string>();
   const acting = useRef(false);
   const ref = live?.task_ref;
   useEffect(() => {
-    const wake = (owner: string, id: string) => {
-      if (owner === session && id === ref) rerender(n => n + 1);
+    function clear() {
+      pending.clear();
+      generation.current++;
+      loginAttempt.current = undefined;
+      set(undefined);
+      edit(undefined);
+      select(undefined);
+      back(undefined);
+      verify(undefined);
+      remember(undefined);
+      rerender(n => n + 1);
+    }
+    window.addEventListener(accountChanged, clear);
+    return () => window.removeEventListener(accountChanged, clear);
+  }, []);
+  const round = completedRound(live);
+  useEffect(() => {
+    const wake = (owner: string, id: string, changedRound?: string) => {
+      if ((owner === session && id === ref) || (changedRound && changedRound === round)) rerender(n => n + 1);
     };
     refreshers.add(wake);
     return () => { refreshers.delete(wake); };
-  }, [session, ref]);
-  const refresh = () => {
+  }, [session, ref, round]);
+  const refresh = (changedRound?: string) => {
     if (ref) {
       pending.delete(JSON.stringify({ session, ref }));
       if (call) pending.delete(JSON.stringify({ session, call }));
-      refreshers.forEach(wake => wake(session, ref));
+      refreshers.forEach(wake => wake(session, ref, changedRound));
     }
     else rerender(n => n + 1);
   };
   useEffect(() => {
     if (inactive) return;
+    // The final block may only supply a ref we already resolved by call ID.
+    // Keep that completed view mounted. Manual refreshes still revalidate it.
+    if (phase === 'result' && focus && live?.task_ref === focus && live.revision === resultRevision && tick === 0 &&
+        live.status === 'completed' && !live.busy && !live.retry_after_sec) return;
+    const owner = generation.current;
     let cancelled = false,
       failures = 0,
       ref = focus;
@@ -745,9 +792,20 @@ function Card({
       if (cancelled) return;
       if (!document.hidden) {
         try {
-          const next = await post('creation/view', ref ? { session, ref } : { session, call });
-          if (cancelled || next.schemaVersion !== 2 || next.kind !== 'cloud') return;
+          let next = await post('creation/view', ref ? { session, ref } : { session, call });
+          if (cancelled || generation.current !== owner) return;
+          if (tail && next.historyOnly && next.status === 'completed' && next.round_id &&
+              !next.code && !next.result_kind && !next.works && !next.works_unavailable &&
+              !withReceipt(next, saved).works) {
+            next = await post('creation/view', { session, ref: next.task_ref, recover: true });
+          }
+          if (cancelled || generation.current !== owner || next.schemaVersion !== 2 || next.kind !== 'cloud') return;
           ref = next.task_ref;
+          if (loginAttempt.current && !next.loginAttempt && !next.loginIssue) {
+            clearVisibleResults();
+            return;
+          }
+          loginAttempt.current = next.loginAttempt;
           const remaining = next.confirmRemainingMs ?? (next.confirmUntil && next.confirmUntil - Date.now());
           set(remaining === undefined ? next : { ...next, confirmUntil: performance.now() + remaining });
           show(previous => previous === 'staleCloud' || previous === 'history' ? undefined : previous);
@@ -789,7 +847,7 @@ function Card({
       cancelled = true;
       unsubscribe?.();
     };
-  }, [session, call, focus, tick, phase, inactive]);
+  }, [session, call, focus, tick, phase, resultRevision, inactive, tail, saved]);
   const v = live && withReceipt(live, saved);
   const interactive = v && atComposer(v);
   useDockRef(session, !dock && !panel && interactive ? v.task_ref : undefined);
@@ -798,7 +856,12 @@ function Card({
   // Prefer the result turn for the work and the question turn for its answers.
   const resultTurn =
     tail && saved && saved.round_id === v?.round_id && v?.status === 'completed' && v.works?.length;
-  const priority = dock ? 6 : resultTurn ? 5 : tail ? 4 : panel ? 2 : 1;
+  const complete = v?.status === 'completed' && !!v.works?.length && !v.works_unavailable;
+  // Keep a single work at its original turn. With the turn unmounted the dock
+  // takes over again, including the validated Open action.
+  const priority = resultTurn ? 8 : tail && complete ? 7 : dock ? 6 : tail ? 4 : panel ? 2 : 1;
+  const note = useOwner(visible && slots && (tail || (dock && complete)) ? 'notice/' + slots.card : undefined,
+    dock ? 6 : tail ? 4 : 0);
   const owned = useOwner(visible ? slots?.card : undefined, priority);
   const resolved = wasQuestion && v?.status === 'completed';
   const group = visible && !dock && !panel ? slots?.answers : undefined;
@@ -815,7 +878,39 @@ function Card({
         return <AnswerSummary key={slot.key} slot={slot} rows={rows} title={title} />;
       })
       .filter(Boolean);
+  const submitting = confirming && v?.status === 'pending_confirmation';
+  const elapsed = waitingTime(v?.waitingMs);
+  const clock = elapsed && v?.status === 'running' && !v.paused &&
+    <small className="dly-elapsed" role="timer">{t('waitTime', { time: elapsed })}</small>;
   if (v && !owned && !panel) {
+    if (dock && complete && note && v.buttons?.dismissNotice)
+      return (
+        <div className="dly-card dly-finished" data-dock data-status="completed">
+          <Glyph name="check" />
+          <span role="status">{t('workNotice')}</span>
+          <button className="dly-text-link" type="button" disabled={busy} onClick={() => void act('dismissNotice')}>
+            {t('dismissNotice')}
+          </button>
+        </div>
+      );
+    if (tail && note && !complete) {
+      const state = submitting ? 'submitting' : v.status;
+      const line = state === 'submitting' && v.code !== 'CHECKING_SUBMISSION' ? t(submissionMessage(v)) :
+        state === 'running' && !v.paused && !v.code ? t('liveCreation') :
+        state === 'running' && v.paused ? t('pausedCloud') :
+        state === 'completed' ? t(v.result_kind === 'text' ? textResultMessage(v) :
+          v.result_kind === 'empty' ? 'emptyResult' : 'missingWorks') :
+        ['submitted', 'needs_input', 'outcome_unknown', 'failed', 'error', 'stopped', 'insufficient_credits',
+          'stop_unconfirmed'].includes(state) ? label(t, state) : undefined;
+      if (line) return (
+        <>
+          {summary}
+          <div className="dly-turn-status" data-status={state}>
+            <span role="status">{line}</span>{clock}
+          </div>
+        </>
+      );
+    }
     if (visible && resolved && !summary?.length)
       return (
         <div className="dly-resolved">
@@ -825,14 +920,18 @@ function Card({
       );
     return summary || null;
   }
-  if (!v) return dock ? null : <div className="dly-card">{t(error ?? 'working')}</div>;
-  const view = v;
-  const editing = editor?.ref === view.task_ref && editor.revision === view.revision && !!view.buttons?.edit;
+  if (!v) return dock ? null :
+    <div className="dly-card">{t(error ?? (tail && saved ? 'historyLoading' : 'working'))}</div>;
+  const editing = editor?.ref === v.task_ref && editor.revision === v.revision && !!v.buttons?.edit;
   const selectedMode = editing ? editor.mode : v.content_mode;
   async function act(action: Action, extra: object = {}) {
-    if (busy || acting.current) return;
+    if (busy || acting.current || !v) return;
+    const view = v;
     acting.current = true;
-    confirm(action === 'confirmCreate');
+    if (action === 'confirmCreate') {
+      confirmingCards.add(confirmKey);
+      notify();
+    }
     lock(true);
     show(undefined);
     try {
@@ -861,15 +960,17 @@ function Card({
         edit(undefined);
       }
     } catch {
-      confirm(false);
       show('staleCloud');
     } finally {
       acting.current = false;
+      if (action === 'confirmCreate' && confirmingCards.delete(confirmKey)) notify();
       lock(false);
-      refresh();
+      refresh(action === 'refresh' ? round : undefined);
     }
   }
   async function list(cursor?: string) {
+    if (!v) return;
+    const view = v;
     lock(true);
     show(undefined);
     try {
@@ -888,7 +989,6 @@ function Card({
     }
   }
   const openTask = v.buttons?.openTask ? (task_id: string) => void act('openTask', { task_id }) : undefined;
-  const submitting = confirming && busy && v.status === 'pending_confirmation';
   const title = submitting ? t('submitting') : v.loginAttempt ? t('awaitingLogin') :
     v.code === 'CHECKING_SUBMISSION'
       ? t('checkingSubmission')
@@ -898,7 +998,6 @@ function Card({
           ? t(v.paused ? (v.code ? 'trackingUnknown' : 'paused') : creationPhase(v))
           : label(t, v.status);
   const showSite = siteBadge(v.base_url, v.status);
-  const complete = v.status === 'completed' && !!v.works?.length;
   const taskUrl = v.task_id && page(v.web_url, v.base_url, v.task_id, 'chat');
   const asking = owned && v.status === 'needs_input' && !!v.questions && !!v.buttons?.answer;
   const compact = dock && v.status === 'running' && !v.paused;
@@ -910,6 +1009,7 @@ function Card({
           (a) =>
             v.buttons?.[a] &&
             !(a === 'refresh' && complete) &&
+            !((tail || panel) && complete && a === 'dismissNotice') &&
             (!compact || a === 'stop' || a === 'cancelWait'),
         )
         .map((a) => (
@@ -1025,6 +1125,7 @@ function Card({
         data-dock={dock || undefined}
       >
         <Heading t={t} v={v} status={title} compact={compact} open={compact ? undefined : open} />
+        {clock}
         {v.status === 'failed' && <p>{t('failureHelp')}</p>}
         {v.background && <small>{t('backgroundTracking')}</small>}
         {showSite && <small className="dly-site">{showSite}</small>}
@@ -1283,13 +1384,16 @@ export function registerCloud(ctx: any, t: Translate) {
         { name: 'tool.call.toolview', key: 'dongleya_' + name, locale: localeNamespace },
         (p: any) => {
           const open = openFor(p.sessionId);
+          const result = p.phase === 'result' ? cloudResult(p.block, name) : undefined;
           return (
             <Card
               settings={navigation()}
-              key={p.sessionId + p.callId}
+              key={JSON.stringify([p.sessionId, p.callId])}
+              refId={result?.task_ref}
               call={p.callId}
               session={p.sessionId}
               phase={p.phase}
+              resultRevision={result?.revision}
               open={open}
               t={p.t ?? t}
             />
@@ -1309,17 +1413,30 @@ export function registerCloud(ctx: any, t: Translate) {
       );
       // A virtualized turn may never mount. Ask only for this session's live references.
       const [found, setFound] = useState<{ session: string; mounted: string; refs: string[] }>();
+      const account = useRef<string | undefined>(undefined);
       const running = calls?.length ?? 0;
       useEffect(() => {
         if (!session) return;
         let closed = false;
+        const params = { session: String(session), dock: true, watch: true } as const;
+        let reading: Promise<DockRefs> | undefined;
         let timer: ReturnType<typeof setTimeout>;
         async function discover() {
-          if (closed) return;
+          if (closed || reading) return;
           if (!document.hidden) {
+            const request = post('creation/view', params);
+            reading = request;
             try {
-              const next = await post('creation/view', { session: String(session), dock: true as const });
-              if (closed) return;
+              const next = await request;
+              if (closed || reading !== request) return;
+              if (next.accountRevision) {
+                const previous = account.current;
+                if (previous && previous !== next.accountRevision) {
+                  clearVisibleResults();
+                  return; // reset starts a fresh read for the new connection.
+                }
+                account.current = next.accountRevision;
+              }
               if (Array.isArray(next.refs)) {
                 setFound({ session, mounted: refs, refs: next.refs });
                 // A dismissed or retired ref must also disappear from a still-mounted turn.
@@ -1328,12 +1445,35 @@ export function registerCloud(ctx: any, t: Translate) {
               }
             } catch {
               // A transient bridge failure must not unmount an open editor.
+              if (reading !== request) return;
+            } finally {
+              if (reading === request) reading = undefined;
             }
           }
           if (!closed) timer = setTimeout(discover, 5000);
         }
+        function visible() {
+          if (document.hidden) return;
+          clearTimeout(timer);
+          void discover();
+        }
+        function reset() {
+          // Discard the old request even when no cards are mounted to clear
+          // the shared cache. Only the replacement may publish refs or poll again.
+          account.current = undefined;
+          reading = undefined;
+          pending.delete(JSON.stringify(params));
+          visible();
+        }
+        window.addEventListener(accountChanged, reset);
+        document.addEventListener('visibilitychange', visible);
         void discover();
-        return () => { closed = true; clearTimeout(timer); };
+        return () => {
+          closed = true;
+          clearTimeout(timer);
+          window.removeEventListener(accountChanged, reset);
+          document.removeEventListener('visibilitychange', visible);
+        };
       }, [session, running, refs]);
       if (!session) return null;
       const waits = activeWaits(calls);
@@ -1366,26 +1506,12 @@ export function registerCloud(ctx: any, t: Translate) {
       ),
     );
     const kind = 'dongleya-cloud-results';
-    function extract(e: any): View | undefined {
-      if (e.type !== 'tool/result' || e.data?.message?.isError) return;
-      for (const part of e.data?.message?.content ?? []) {
-        if (part.type !== 'text' || typeof part.text !== 'string') continue;
-        const marker = '\n[dongleya-card]';
-        const at = part.text.lastIndexOf(marker);
-        if (at < 0) continue;
-        try {
-          const v = JSON.parse(part.text.slice(at + marker.length));
-          if (
-            v.kind === 'cloud' &&
-            v.schemaVersion === 2 &&
-            typeof v.task_ref === 'string' &&
-            Object.hasOwn(toolScopes, v.tool)
-          )
-            return v;
-        } catch {
-          return;
-        }
-      }
+    function extract(e: any) {
+      if (e.type !== 'tool/result') return;
+      const message = e.data?.message;
+      const name = message?.toolName ?? message?.name ?? e.data?.name;
+      if (name && (typeof name !== 'string' || !name.startsWith('dongleya_'))) return;
+      return cloudResult(message, name?.slice('dongleya_'.length));
     }
     function localOffer(e: any) {
       const message = e.data?.message;

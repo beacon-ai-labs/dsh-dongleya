@@ -1,4 +1,27 @@
-import { page, works, type View } from '../cloud';
+import { object, page, works, type View } from '../cloud';
+import { toolScopes } from '../scopes';
+import { normalizeSiteUrl } from '../sites';
+
+// Completed tool calls outlive the process-local call ID map. Use only the
+// original result reference. The owner API verifies it against the live grant.
+export function cloudResult(message: unknown, expected?: string): View | undefined {
+  if (!object(message) || message.isError || !Array.isArray(message.content)) return;
+  const marker = '\n[dongleya-card]';
+  for (const part of message.content) {
+    if (!object(part) || part.type !== 'text' || typeof part.text !== 'string') continue;
+    const at = part.text.lastIndexOf(marker);
+    if (at < 0) continue;
+    try {
+      const v = JSON.parse(part.text.slice(at + marker.length));
+      if (v?.kind === 'cloud' && v.schemaVersion === 2 && typeof v.task_ref === 'string' &&
+          v.task_ref && typeof v.tool === 'string' && Object.hasOwn(toolScopes, v.tool) &&
+          (!expected || v.tool === expected) && normalizeSiteUrl(v.base_url) === v.base_url)
+        return v;
+    } catch {
+      return;
+    }
+  }
+}
 
 // DSH already stores tool results. Keep only display data, never historical actions.
 export type Receipt = Pick<View, 'base_url' | 'task_ref' | 'task_id' | 'round_id' | 'works' | 'web_url'>;
@@ -27,6 +50,7 @@ export function withReceipt(current: View, saved?: Receipt): View {
     !current.historyOnly ||
     current.fixed ||
     current.status !== 'completed' ||
+    current.result_kind !== undefined ||
     current.works !== undefined ||
     current.works_unavailable ||
     current.code ||

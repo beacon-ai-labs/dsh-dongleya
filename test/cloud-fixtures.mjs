@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 
 export const site = 'https://example.invalid';
 export const redirect = 'http://127.0.0.1:19888/dongleya/oauth/callback';
@@ -16,6 +16,12 @@ export async function modules(...names) {
     platform: 'node',
   });
   return import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+}
+
+export function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
 }
 
 export function credentials(payload = {}) {
@@ -42,6 +48,16 @@ export function stored(displayId = 'member') {
     expiresAt: Date.now() + 3600000,
     tokenId: randomUUID(),
     user: { displayId, nickname: 'Example', avatarUrl: null },
+  };
+}
+
+export function deviceFields(account) {
+  return {
+    grant_id: 'pat:' + account.tokenId,
+    token_name: 'DeepSeek Harness',
+    token_type: 'Bearer',
+    grant_expires_in: 2592000,
+    refresh_token: randomBytes(32).toString('base64url'),
   };
 }
 

@@ -1,3 +1,4 @@
+import { normalizeSiteUrl } from '../sites';
 import { scopes, type Scope } from '../scopes';
 import type { MessageKey } from './i18n';
 
@@ -20,9 +21,16 @@ export class LoginRequestError extends Error {
   constructor(
     readonly code?: string,
     message?: string,
+    readonly baseUrl?: string,
   ) {
     super(message || code || 'login_failed');
   }
+}
+
+// Forget visible private results as soon as a local account or site changes.
+export const accountChanged = 'dongleya:account-changed';
+export function clearVisibleResults() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(accountChanged));
 }
 
 export async function requestLogin(
@@ -39,9 +47,21 @@ export async function requestLogin(
   });
   const result = (await response.json().catch(() => null)) as
     (LoginChallenge & { code?: string; error?: string }) | null;
-  if (!response.ok || !result) {
-    throw new LoginRequestError(result?.code, result?.error);
+  if (result?.base_url) {
+    // Settings links must stay on the selected, validated origin even for a failed check.
+    try {
+      const base = normalizeSiteUrl(result.base_url);
+      result.base_url = (!site || base === site) && base === result.base_url ? base : undefined;
+    } catch {
+      result.base_url = undefined;
+    }
   }
+  if (!response.ok || !result) {
+    throw new LoginRequestError(result?.code, result?.error, result?.base_url);
+  }
+  if (action === 'logout' || (result.status === 'signed_in' &&
+      (action === 'start' || (action === 'check' && (extra.attempt_id || site)))))
+    clearVisibleResults();
   return result;
 }
 
@@ -77,7 +97,7 @@ export function safeAuthorizeUrl(payload: Pick<LoginChallenge, 'base_url' | 'aut
     (target.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) &&
     !target.hash &&
     target.pathname === '/oauth/dsh/authorize' &&
-    !['access_token', 'token', 'code', 'code_verifier'].some((key) => target.searchParams.has(key)) &&
+    !['access_token', 'token', 'code', 'code_verifier', 'refresh_token'].some((key) => target.searchParams.has(key)) &&
     target.origin === base.origin
   ) {
     return target.href;
@@ -87,6 +107,8 @@ export function safeAuthorizeUrl(payload: Pick<LoginChallenge, 'base_url' | 'aut
 
 export function loginErrorKey(code?: string): MessageKey {
   switch (code) {
+    case 'reconnectDevice':
+    case 'deviceUnavailable':
     case 'connection_changed':
     case 'identity_missing':
     case 'identity_changed':

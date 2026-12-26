@@ -1,9 +1,12 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseScopes, requestedScopes, type Scope } from './scopes';
+import type { TaskReceipt } from './receipts';
 import { allowedOauthIssuers } from './sites';
 
-export const DSH_OAUTH_CLIENT_ID = 'dsh_plugin';
+import { DSH_OAUTH_CLIENT_ID, exchangeDevice, validUntil, type Device } from './device';
+
+export { DSH_OAUTH_CLIENT_ID };
 export const DONGLEYA_CALLBACK_PATH = 'dongleya/oauth/callback';
 const LOGIN_TTL_MS = 5 * 60 * 1000;
 
@@ -24,6 +27,7 @@ export interface DongleyaUserSummary {
 }
 
 export interface StoredAuthorization {
+  device?: Device;
   accessToken: string;
   expiresAt: number;
   tokenId?: string;
@@ -34,6 +38,7 @@ export interface StoredAuthorization {
 }
 
 export interface BrowserLoginChallenge {
+  clientId: string;
   attemptId: string;
   ownerRef?: string;
   requested: Scope[];
@@ -72,6 +77,8 @@ export interface Activity {
   round?: string;
   key?: string;
   digest?: string;
+  receipt?: TaskReceipt;
+  historyIssue?: 'NOT_FOUND' | 'noHistoryAccess';
 }
 
 interface Retired {
@@ -117,6 +124,8 @@ export class FixedTokenRejected extends Error {
 }
 
 const loginErrorMessages = {
+  deviceUnavailable: '暂时无法核实设备授权，请稍后重试或在插件设置中退出登录。',
+  reconnectDevice: '设备授权需要重新连接。请在插件设置中退出登录后重新授权。',
   identity_missing: '无法确认是同一账号。已保留原连接。如需换号或重试，请先在设置中退出登录，再重新连接。',
   identity_changed: '网页端已切换账号。已保留原连接。如需换号或重试，请先在设置中退出登录，再重新连接。',
   scope_missing: '没有获得所需权限，原连接已保留。',
@@ -194,23 +203,22 @@ export class DongleyaAuthorization {
     const grant = grantOf(await this.store.readRecord(this.key));
     const auth = grant.authorization;
     if (!auth?.accessToken) return undefined;
-    if (auth.expiresAt <= Date.now()) return undefined;
+    if (!(validUntil(auth) > Date.now())) return undefined;
     return auth;
   }
 
   /** 获取当前有效令牌；缺失或过期时抛出 LoginRequired。 */
   async token(): Promise<string> {
-    const auth = await this.readStored();
-    if (!auth) throw new LoginRequired();
-    return auth.accessToken;
+    const auth = await this.connection();
+    return (await this.forRequest(auth.connectionId, 0)).accessToken;
   }
 
   /** 收到 401 时清理本地已失效授权。 */
   async invalidate(rejectedToken: string): Promise<void> {
     await this.store.modifyRecord(this.key, async (current) => {
       const grant = grantOf(current);
-      if (grant.authorization?.accessToken !== rejectedToken) return undefined;
-      return grantRecord({ ...grant, authorization: undefined });
+      if (grant.authorization?.accessToken !== rejectedToken || grant.authorization.device) return undefined;
+      return grantRecord({ ...grant, authorization: undefined, activity: [] });
     });
   }
 
@@ -238,8 +246,64 @@ export class DongleyaAuthorization {
       });
       auth = grant.authorization;
     }
-    if (!auth?.connectionId || auth.expiresAt <= Date.now()) throw new LoginRequired();
+    if (!auth?.connectionId || validUntil(auth) <= Date.now()) throw new LoginRequired();
     return { ...auth, connectionId: auth.connectionId };
+  }
+
+  // Reserve a single-use refresh in the shared credential store before sending
+  // it. A process crash must leave a marker, never a replayable old credential.
+  async forRequest(id: string, timeoutMs: number, rejected?: string, signal?: AbortSignal): Promise<StoredAuthorization> {
+    const start = performance.now();
+    for (;;) {
+      signal?.throwIfAborted();
+      const auth = await this.connection();
+      if (auth.connectionId !== id || this.stopped) throw new LoginRequired();
+      const device = auth.device;
+      if (!device) return auth;
+      if (device.uncertain) throw new LoginAttemptError('reconnectDevice');
+      if (device.rotating) {
+        if (Date.now() - device.rotating.started >= 25000 || performance.now() - start > 25000)
+          throw new LoginAttemptError('reconnectDevice');
+        await sleep(80, undefined, { signal });
+        continue;
+      }
+      if (device.retryAt && device.retryAt > Date.now()) throw new LoginAttemptError('deviceUnavailable');
+      // Near the absolute grant deadline another rotation cannot buy more time.
+      if (auth.accessToken !== rejected && auth.expiresAt > Date.now() &&
+          (auth.expiresAt > Date.now() + timeoutMs + 15000 || auth.expiresAt >= device.expiresAt)) return auth;
+      const rotation = { id: randomUUID(), started: Date.now() };
+      const reserved = await this.change(g => {
+        signal?.throwIfAborted();
+        const current = g.authorization;
+        if (current?.connectionId !== id || current.accessToken !== auth.accessToken ||
+            current.device?.refreshToken !== device.refreshToken || current.device.rotating ||
+            current.device.uncertain || (current.device.retryAt ?? 0) > Date.now()) return;
+        return { ...g, authorization: { ...current, device: { ...current.device, rotating: rotation } } };
+      });
+      const locked = reserved.authorization;
+      if (locked?.device?.rotating?.id !== rotation.id) continue;
+      // Once reserved, finish and persist the rotation even if its caller leaves.
+      const result = await exchangeDevice(this.baseUrl, {
+        grant_type: 'refresh_token', refresh_token: locked.device.refreshToken,
+      }, locked);
+      // Logout, another login or a completed rotation wins over this response.
+      const committed = await this.change(g => {
+        const current = g.authorization;
+        if (current?.connectionId !== id || current.accessToken !== locked.accessToken ||
+            current.device?.rotating?.id !== rotation.id) return;
+        if (result.status === 'invalid') return { ...g, authorization: undefined, activity: [] };
+        if (result.status === 'ok') return { ...g, authorization: result.auth };
+        return { ...g, authorization: { ...current, device: {
+          ...current.device, rotating: undefined, uncertain: result.status === 'unknown',
+          retryAt: result.status === 'blocked' ? result.retryAt : undefined,
+        } } };
+      }).catch(() => this.read());
+      const next = committed.authorization;
+      if (next?.connectionId !== id || !next.device || validUntil(next) <= Date.now()) throw new LoginRequired();
+      if (next.accessToken !== locked.accessToken && next.expiresAt > Date.now()) return next;
+      if (result.status === 'blocked') throw new LoginAttemptError('deviceUnavailable');
+      throw new LoginAttemptError('reconnectDevice');
+    }
   }
 
   async sync(token: string, user: DongleyaUserSummary, scope?: string) {
@@ -269,6 +333,35 @@ export class DongleyaAuthorization {
     });
   }
 
+  // DSH can still have the original tool message after a receipt is removed.
+  // Keep an explicit denial on every reference to this round, for this grant only.
+  async invalidateHistory(id: string, task: string, round: string | undefined,
+    historyIssue: NonNullable<Activity['historyIssue']>) {
+    await this.change(g => {
+      if (g.authorization?.connectionId !== id || !g.activity) return;
+      const activity = g.activity.map(a => a.status === 'completed' && a.task === task && a.round === round
+        ? { ...a, receipt: undefined, historyIssue } : a);
+      return { ...g, activity };
+    });
+  }
+
+  // A historical read must not supersede a newer round or affect login consent.
+  async saveRecovered(id: string, session: string, ref: string, task: string, round: string,
+    receipt: TaskReceipt | undefined, replace = false) {
+    const saved = await this.change(g => {
+      if (g.authorization?.connectionId !== id || validUntil(g.authorization) <= Date.now()) return;
+      const scopes = g.authorization.optionalScopes;
+      if (receipt && scopes && !scopes.includes('creation:read')) return;
+      const entry = g.activity?.find(a => a.session === session && a.ref === ref);
+      if (!entry || entry.status !== 'completed' || entry.task !== task ||
+          entry.round !== round || entry.historyIssue || (entry.receipt && !replace)) return;
+      return { ...g, activity: g.activity!.map(a => a === entry ? { ...entry, receipt } : a) };
+    });
+    if (saved.authorization?.connectionId !== id) return;
+    return saved.activity?.find(a => a.session === session && a.ref === ref && a.status === 'completed' &&
+      a.task === task && a.round === round);
+  }
+
   async record(id: string, entry: Activity) {
     await this.change((g) => {
       if (g.authorization?.connectionId !== id) throw new LoginAttemptError('connection_changed');
@@ -283,7 +376,8 @@ export class DongleyaAuthorization {
         existing.task === entry.task &&
         existing.round === entry.round &&
         existing.key === entry.key &&
-        existing.digest === entry.digest
+        existing.digest === entry.digest &&
+        JSON.stringify(existing.receipt) === JSON.stringify(entry.receipt)
       )
         return;
       const others = (g.activity ?? [])
@@ -294,7 +388,7 @@ export class DongleyaAuthorization {
           if (!finished && entry.status !== 'running' && entry.status !== 'needs_input') return a;
           // Keep the current reference in each chat. A second read does not start a round.
           if (entry.round && entry.round === a.round && (finished || entry.session !== a.session))
-            return { ...a, status: entry.status, updated: entry.updated };
+            return { ...a, status: entry.status, updated: entry.updated, receipt: entry.receipt };
           return { ...a, status: 'superseded' };
         });
       const records = [entry, ...others];
@@ -328,7 +422,7 @@ export class DongleyaAuthorization {
       signal?.throwIfAborted();
       if (
         g.authorization &&
-        g.authorization.expiresAt > Date.now() &&
+        validUntil(g.authorization) > Date.now() &&
         g.authorization.connectionId !== current?.connectionId
       ) {
         throw new LoginAttemptError('connection_changed');
@@ -343,7 +437,7 @@ export class DongleyaAuthorization {
       const pending = g.browser;
       if (pending?.exchanging && pending.expiresAt > Date.now()) throw new LoginAttemptError('login_incomplete');
       if (
-        pending?.attemptId &&
+        pending?.clientId === DSH_OAUTH_CLIENT_ID && pending.attemptId &&
         pending.ownerRef === options.ownerRef &&
         pending.expiresAt > Date.now() + 15000 &&
         pending.redirectUri === redirectUri &&
@@ -369,6 +463,7 @@ export class DongleyaAuthorization {
       if (deviceLabel?.trim()) url.searchParams.set('device_label', deviceLabel.trim().slice(0, 40));
       if (requested.length) url.searchParams.set('scope', requested.join(' '));
       const browser: BrowserLoginChallenge = {
+        clientId: DSH_OAUTH_CLIENT_ID,
         attemptId: randomUUID(),
         ownerRef: options.ownerRef,
         state,
@@ -407,7 +502,8 @@ export class DongleyaAuthorization {
     this.schedule();
   }
 
-  async profile(auth: StoredAuthorization) {
+  async profile(auth: StoredAuthorization, candidate = false, retried = false): Promise<{ user: DongleyaUserSummary; scope?: string }> {
+    if (!candidate && auth.device && auth.connectionId) auth = await this.forRequest(auth.connectionId, 10000);
     const res = await fetch(this.baseUrl + '/api/oauth/dsh/whoami', {
       headers: { 'X-Agent-Token': auth.accessToken },
       cache: 'no-store',
@@ -415,6 +511,10 @@ export class DongleyaAuthorization {
       signal: AbortSignal.timeout(10000),
     }).catch(() => { throw new ProfileUnavailable(); });
     if (res.status >= 500 || res.status === 429) throw new ProfileUnavailable();
+    if (res.status === 401 && !candidate && !retried && auth.device && auth.connectionId) {
+      const fresh = await this.forRequest(auth.connectionId, 10000, auth.accessToken);
+      return this.profile(fresh, false, true);
+    }
     const body = await res.json();
     if (
       !res.ok ||
@@ -441,7 +541,7 @@ export class DongleyaAuthorization {
       const b = g.browser;
       if (!b || b.exchanging || !state || !constantTimeEquals(state, b.state)) return;
       if (redirectUri && b.redirectUri !== redirectUri) return;
-      if (b.expiresAt <= Date.now()) result = 'expired';
+      if (b.clientId !== DSH_OAUTH_CLIENT_ID || b.expiresAt <= Date.now()) result = 'expired';
       else if (query.has('error')) result = unique('error') === 'access_denied' ? 'denied' : 'authorization_error';
       else if (!allowedOauthIssuers(this.baseUrl).has(unique('iss')?.replace(/\/+$/u, '') ?? ''))
         result = 'issuer_mismatch';
@@ -462,13 +562,19 @@ export class DongleyaAuthorization {
     const b = pending;
     const old = before.authorization;
     const check = (g: SiteGrant) => {
+      // An ordinary access-token rotation does not replace a device grant.
+      const current = g.authorization;
+      const sameGrant = old?.device
+        ? current?.device?.grantId === old.device.grantId && current?.connectionId === old.connectionId &&
+          current?.tokenId === old.tokenId
+        : current?.accessToken === old?.accessToken;
       if (
         !isCurrent() ||
         !g.browser?.exchanging ||
         g.browser.attemptId !== b.attemptId ||
-        g.authorization?.accessToken !== old?.accessToken ||
+        !sameGrant ||
         b.expiresAt <= Date.now() ||
-        b.previous !== (old && old.expiresAt > Date.now() ? old.connectionId : undefined)
+        b.previous !== (current && validUntil(current) > Date.now() ? current.connectionId : undefined)
       ) {
         throw new LoginAttemptError('connection_changed');
       }
@@ -490,7 +596,7 @@ export class DongleyaAuthorization {
       if (b.previous && old) {
         if (!fresh.tokenId || fresh.expiresAt <= Date.now()) throw new LoginAttemptError('login_incomplete');
         const oldId = old.user?.displayId || (await this.profile(old)).user.displayId;
-        const info = await this.profile(fresh);
+        const info = await this.profile(fresh, true);
         if (!oldId?.trim() || !fresh.user?.displayId?.trim() || !info.user.displayId?.trim()) {
           throw new LoginAttemptError('identity_missing');
         }
@@ -523,7 +629,7 @@ export class DongleyaAuthorization {
             lastAttempt: b.attemptId,
             lastConnectionId: fresh.connectionId,
           },
-          old,
+          g.authorization,
         );
       });
       if (committed.authorization?.accessToken !== fresh.accessToken) throw new LoginAttemptError('login_incomplete');
@@ -535,7 +641,8 @@ export class DongleyaAuthorization {
       if (!g) return 'callback_error';
       if (
         candidate &&
-        g.authorization?.accessToken === candidate.accessToken &&
+        (g.authorization?.accessToken === candidate.accessToken ||
+          (candidate.device && g.authorization?.device?.grantId === candidate.device.grantId)) &&
         candidate.accessToken !== old?.accessToken
       ) {
         this.schedule();
@@ -558,47 +665,18 @@ export class DongleyaAuthorization {
         });
         if (unused) await this.drain();
       } catch {
-        if (unused && unused.accessToken !== g.authorization?.accessToken) await this.revoke(unused.accessToken);
+        if (unused && unused.accessToken !== g.authorization?.accessToken) await this.revoke(unused);
       }
       return 'callback_error';
     }
   }
 
   private async exchangeCode(code: string, pending: BrowserLoginChallenge): Promise<StoredAuthorization> {
-    const response = await fetch(this.baseUrl + '/api/oauth/dsh/token', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        grant_type: 'authorization_code',
-        client_id: DSH_OAUTH_CLIENT_ID,
-        code,
-        code_verifier: pending.verifier,
-        redirect_uri: pending.redirectUri,
-      }),
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(20000),
+    const result = await exchangeDevice(this.baseUrl, {
+      grant_type: 'authorization_code', code, code_verifier: pending.verifier, redirect_uri: pending.redirectUri,
     });
-    const body = await response.json();
-    const data = body?.data;
-    if (
-      !response.ok ||
-      !body.success ||
-      typeof data?.access_token !== 'string' ||
-      !data.access_token ||
-      !Number.isFinite(data.expires_in) ||
-      data.expires_in <= 0
-    )
-      throw new LoginAttemptError('login_incomplete');
-    return {
-      accessToken: data.access_token,
-      expiresAt: Date.now() + data.expires_in * 1000,
-      tokenId: data.token_id,
-      tokenName: data.token_name,
-      user: data.user,
-      connectionId: randomUUID(),
-      optionalScopes: parseScopes(data.scope),
-    };
+    if (result.status !== 'ok' || result.auth.expiresAt <= Date.now()) throw new LoginAttemptError('login_incomplete');
+    return result.auth;
   }
 
   // Read the attempt and its grant together. A different login cannot complete this card.
@@ -608,7 +686,7 @@ export class DongleyaAuthorization {
     if (g.browser || g.lastAttempt !== attempt) throw new LoginAttemptError('login_expired');
     if (g.loginError) throw new LoginAttemptError(g.loginError);
     const auth = g.authorization;
-    if (!auth?.connectionId || auth.connectionId !== g.lastConnectionId || auth.expiresAt <= Date.now())
+    if (!auth?.connectionId || auth.connectionId !== g.lastConnectionId || validUntil(auth) <= Date.now())
       throw new LoginAttemptError('connection_changed');
     return auth;
   }
@@ -622,7 +700,7 @@ export class DongleyaAuthorization {
       if (attempt && attempt !== (b?.attemptId ?? grant.lastAttempt)) throw new LoginAttemptError('login_expired');
       if (!b) {
         if (grant.loginError && (attempt || !grant.authorization)) throw new LoginAttemptError(grant.loginError);
-        if (grant.authorization && grant.authorization.expiresAt > Date.now()) return true;
+        if (grant.authorization && validUntil(grant.authorization) > Date.now()) return true;
         throw new LoginRequired();
       }
       attempt ??= b.attemptId;
@@ -633,11 +711,11 @@ export class DongleyaAuthorization {
   }
 
   async clearAuthorization(signal?: AbortSignal) {
-    let previousToken: string | undefined;
+    let previous: StoredAuthorization | undefined;
     let hadPending = false;
     await this.change((g) => {
       signal?.throwIfAborted();
-      previousToken = g.authorization?.accessToken;
+      previous = g.authorization;
       hadPending = Boolean(g.browser);
       return retire(
         {
@@ -653,18 +731,21 @@ export class DongleyaAuthorization {
       );
     });
     this.schedule();
-    return { previousToken, hadPending };
+    return { previous, previousToken: previous?.accessToken, hadPending };
   }
 
   private timer?: NodeJS.Timeout;
   private stopped = false;
   private running?: Promise<void>;
 
-  async revoke(token: string) {
+  async revoke(auth: StoredAuthorization) {
     try {
       const res = await fetch(this.baseUrl + '/api/oauth/dsh/revoke', {
         method: 'POST',
-        headers: { 'X-Agent-Token': token },
+        headers: auth.device ? { 'content-type': 'application/json' } : { 'X-Agent-Token': auth.accessToken },
+        body: auth.device ? JSON.stringify({
+          client_id: DSH_OAUTH_CLIENT_ID, refresh_token: auth.device.refreshToken,
+        }) : undefined,
         redirect: 'error',
         cache: 'no-store',
         signal: AbortSignal.timeout(4000),
@@ -710,8 +791,9 @@ export class DongleyaAuthorization {
     }
     for (const item of g.retired ?? []) {
       const token = item.auth.accessToken;
-      if (item.next > Date.now() || token === g.authorization?.accessToken) continue;
-      const done = item.auth.expiresAt <= Date.now() || (await this.revoke(token));
+      if (item.next > Date.now() || token === g.authorization?.accessToken ||
+          (item.auth.device && item.auth.device.grantId === g.authorization?.device?.grantId)) continue;
+      const done = validUntil(item.auth) <= Date.now() || (await this.revoke(item.auth));
       g = await this.change((current) => {
         const retired = current.retired?.filter((r) => r.auth.accessToken !== token) ?? [];
         const delay = [30000, 300000, 1800000][item.attempts];
@@ -729,6 +811,7 @@ function retire(grant: SiteGrant, auth?: StoredAuthorization): SiteGrant {
   if (
     !auth ||
     auth.accessToken === grant.authorization?.accessToken ||
+    (auth.device && auth.device.grantId === grant.authorization?.device?.grantId) ||
     grant.retired?.some((r) => r.auth.accessToken === auth.accessToken)
   )
     return grant;

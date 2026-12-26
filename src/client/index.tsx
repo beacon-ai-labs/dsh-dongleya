@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'r
 import { DONGLEYA_SITES, type DongleyaSite, type SiteOptions } from '../sites';
 import { DongleyaAccountStatus } from './account';
 import { dictionaries, localeNamespace, type MessageKey, type Translate, type TranslatedProps } from './i18n';
-import { loginErrorKey, LoginRequestError, requestLogin, safeAuthorizeUrl } from './login';
+import { accountChanged, clearVisibleResults, loginErrorKey, LoginRequestError, requestLogin, safeAuthorizeUrl } from './login';
 import { DongleyaUpdateSection } from './updates';
 
 export const inject = ['slots', 'locale', 'configForms'];
@@ -107,6 +107,7 @@ function DongleyaSettings({ form, t }: TranslatedProps & { form: SettingsForm })
     setFailed(false);
     try {
       const accepted = await form.mutate([{ op: 'set', path: ['site'], value: nextSite }], state.revision);
+      if (accepted) clearVisibleResults();
       setFailed(!accepted);
     } catch {
       setFailed(true);
@@ -155,6 +156,15 @@ function LoginCard({ payload, t }: TranslatedProps & { payload: CardPayload }) {
   const [freshHref, setFreshHref] = useState<string | undefined>();
   const [busy, setBusy] = useState<'start' | 'check'>();
   const [signedInAccount, setSignedInAccount] = useState<string>();
+  useEffect(() => {
+    function reset() {
+      setSignedInAccount(undefined);
+      setNotice(undefined);
+      setFreshHref(undefined);
+    }
+    window.addEventListener(accountChanged, reset);
+    return () => window.removeEventListener(accountChanged, reset);
+  }, []);
   const [notice, setNotice] = useState<MessageKey>();
   const [error, setError] = useState<MessageKey>();
 

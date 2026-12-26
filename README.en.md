@@ -106,8 +106,10 @@ To **Add permissions** later, use plugin settings. Keep the existing permissions
 When you connect from a new creation card, return to the original chat. After verification, an eligible brief automatically returns for approval. You do not need to send a message. Older tasks and uncertain submissions are never replayed on sign-in. If verification is temporarily unavailable, choose **Verify connection again** on the card before the brief expires. Signing in from settings or a different card does not authorize the original request.
 
 1. **Review the brief.** “Use Dongleya Cloud” selects the tool. For interactive courseware, choose **Interactive Simulation**. If the format is unclear, the card shows **Automatic**. Use **Edit brief and format**, then **Save for review**. Check the wording, format, site and credit notice before choosing **Confirm and create**. Confirmation expires after two minutes without submitting. For the next 15 minutes, choose **Review again** to recover the saved brief while the plugin and connection remain active.
-2. **Follow progress.** Generation starts only after you confirm. Supported clients show the card near the input or at the end of the turn even with tool details collapsed. Confirm once to submit and track the task where permitted. If Dongleya asks a question, answer on the card and choose **Submit and continue**. During generation, select **More** to open the task online or open the creation panel in supported DSH clients.
+2. **Follow progress.** Generation starts only after you confirm. Supported clients show the card near the input or at the end of the turn even with tool details collapsed. Confirm once to submit and track the task where permitted. Follow submission and progress below the original reply. Elapsed time starts when the current tracking session begins. If Dongleya asks a question, answer on the card and choose **Submit and continue**. During generation, select **More** to open the task online or open the creation panel in supported DSH clients.
 3. **Open your work.** The live card shows the confirmed title and result. An earlier chat message can predate the result. Select **Open work** on the result card. Sign in to the same account in your browser to view, edit or publish. In the panel, switch between **Session tasks** and **My works** to find a work. Opening the panel does not download draft source.
+
+**What happens when I reopen a chat?** On the same connection, the plugin first restores the title, draft status and Open action from saved results. They reflect the work when the result arrived. For older records with only a completion status, supported clients can check the original task and round once without resubmitting. If the connection changed or the work is unavailable, check Dongleya with the original account.
 
 **How do long tasks work?** If your creation is still in progress after the initial wait, the plugin checks periodically in the background. Return to the original chat for questions or results. Tracking ends when the plugin exits, the connection changes or the limit is reached. Checking a completed task can finish saving your work.
 
@@ -152,7 +154,9 @@ To save a local file, connect in plugin settings and tell DSH which file to uplo
 | `dongleya_login` / `dongleya_login_wait` | Start browser authorization and wait for the result |
 | `dongleya_whoami` / `dongleya_logout` | Check the connected account or sign out and request token revocation |
 
-Browser authorization uses OAuth 2.0 with PKCE. The plugin stores credentials and a limited task index in the DSH credential store. It briefly keeps the original request in memory for retries. DSH may retain chat history and tool arguments.
+Browser sign-in uses OAuth 2.0 with PKCE. New device grants last up to 30 days. The plugin refreshes short-lived access tokens as needed. Existing grants keep their original expiry after an upgrade. You manage manually configured tokens. Signing out clears the local connection and requests device revocation. If revocation is unconfirmed, disconnect the device on the Dongleya personal tokens page.
+
+The DSH credential store keeps credentials and a limited task index per site. On each index write, the plugin keeps up to 50 finished entries from the last seven days, including titles, types, publication status and verified site paths when available. It briefly keeps the original request in memory for retries. DSH may retain chat history and tool arguments.
 
 ## Development
 

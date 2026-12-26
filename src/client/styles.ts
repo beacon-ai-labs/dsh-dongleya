@@ -7,6 +7,7 @@ export const cloudStyles = `
     padding-inline: 4px;
   }
 }
+.dly-turn-status,
 .dly-card,
 .dly-panel,
 .dly-settings {
@@ -35,6 +36,33 @@ export const cloudStyles = `
   border-radius: 16px;
   margin: 10px 0;
   padding: 14px 16px;
+}
+.dly-turn-status, .dly-card.dly-finished {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  line-height: 1.6;
+}
+.dly-turn-status {
+  margin: 10px 0;
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--dly-accent);
+}
+.dly-turn-status .dly-elapsed, .dly-card .dly-elapsed {
+  color: var(--dly-sub);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dly-card.dly-finished > span { flex: 1 1 120px; }
+.dly-card.dly-finished svg { color: var(--dly-good); }
+.dly-card.dly-finished .dly-text-link { color: inherit; }
+@media (prefers-color-scheme: dark) {
+  .dly-turn-status, .dly-card {
+    --dly-accent: #94adff;
+    --dly-sub: var(--dsw-alias-label-secondary, #b1b6c2);
+  }
 }
 .dly-card :is(p, fieldset, legend) {
   margin: 0;
@@ -80,7 +108,7 @@ export const cloudStyles = `
   transition: background 0.15s;
 }
 :is(.dly-card, .dly-settings, .dly-panel) .dongleya-primary {
-  background: var(--dly-accent);
+  background: #435feb;
   color: white;
 }
 :is(.dly-card, .dly-settings, .dly-panel) .dongleya-primary:hover:not(:disabled) {
@@ -546,7 +574,7 @@ export const cloudStyles = `
     width: 100%;
   }
 }
-@container (max-width:300px) {
+@container (max-width:360px) {
   .dly-head .dly-state {
     order: 4;
     width: 100%;

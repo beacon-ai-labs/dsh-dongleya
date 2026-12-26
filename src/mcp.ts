@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
-import type { Connection, DongleyaApi } from './api';
+import { DeviceRequestUnconfirmed, type Connection, type DongleyaApi } from './api';
+import { LoginRequired, LoginAttemptError, FixedTokenRejected } from './auth';
 import { check, object, result, safeCode, type Fields } from './cloud';
 import { contentModes, rpcScopes, type RpcTool, type Scope } from './scopes';
 
@@ -51,12 +52,12 @@ export class CreationMcp {
     return allowed(tools);
   }
 
-  async call(c: Connection, tool: RpcTool, args: Fields, signal?: AbortSignal) {
+  async call(c: Connection, tool: RpcTool, args: Fields, signal?: AbortSignal, onSend?: () => void) {
     const timeout = tool === 'wait_task' ? (args.timeout_sec ? 80000 : 25000) : 30000;
     let payload: Fields;
     for (let attempt = 0; ; attempt++) {
       try {
-        payload = await this.rpc(c, tool, args, signal, timeout);
+        payload = await this.rpc(c, tool, args, signal, timeout, onSend);
         break;
       } catch (err) {
         if (
@@ -84,6 +85,7 @@ export class CreationMcp {
     args: Fields,
     signal: AbortSignal | undefined,
     timeout: number,
+    onSend?: () => void,
   ): Promise<Fields> {
     if (tool && c.scopesKnown && !c.scopes.includes(rpcScopes[tool]))
       throw new CloudError('AGENT_TOKEN_CREATION_NOT_ALLOWED', 403, rpcScopes[tool]);
@@ -95,30 +97,29 @@ export class CreationMcp {
       params: tool ? { name: tool, arguments: args } : {},
     });
     if (Buffer.byteLength(body) > 256 * 1024) throw new CloudError('REQUEST_TOO_LARGE');
-    const deadline = AbortSignal.timeout(timeout);
-    const combined = signal ? AbortSignal.any([deadline, signal]) : deadline;
     let res: Response;
     let raw: string;
+    let token: string;
+    const safeRead = !tool || tool === 'list_tasks' || tool === 'list_works' || tool === 'get_account';
     try {
-      res = await fetch(this.api.baseUrl + '/api/mcp/agent/creation-tasks', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'X-Agent-Token': c.token },
-        redirect: 'error',
-        cache: 'no-store',
-        signal: combined,
-        body,
-      });
+      const request = await this.api.fetchWithAccess(c, '/api/mcp/agent/creation-tasks', body, timeout, safeRead, signal, onSend);
+      res = request.response;
+      token = request.token;
       raw = await res.text();
-    } catch {
-      throw new CloudError(combined.aborted ? 'TIMEOUT' : 'NETWORK', undefined, undefined, undefined, true);
-    }
-    if (res.status === 401) {
-      this.clear();
-      return this.api.handleUnauthorized(c.token, c.fixed);
+      if (c.device && (await this.api.snapshot()).id !== c.id) throw new LoginRequired();
+    } catch (err) {
+      if (err instanceof LoginRequired || err instanceof FixedTokenRejected || err instanceof LoginAttemptError) {
+        this.clear();
+        throw err;
+      }
+      if (err instanceof DeviceRequestUnconfirmed)
+        throw new CloudError('DEVICE_RECHECK', 401, undefined, undefined, true);
+      const timedOut = signal?.aborted || (err instanceof Error && err.name === 'TimeoutError');
+      throw new CloudError(timedOut ? 'TIMEOUT' : 'NETWORK', undefined, undefined, undefined, true);
     }
     const status = res.status;
     try {
-      if (raw.includes(c.token) && c.token.length >= 16)
+      if ([token, c.token].some(value => value.length >= 16 && raw.includes(value)))
         throw new CloudError('PROTOCOL', status, undefined, undefined, true);
       const rpc = JSON.parse(raw);
       check(rpc?.jsonrpc === '2.0' && rpc.id === id);

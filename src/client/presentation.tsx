@@ -1,4 +1,4 @@
-import { contentLabel, headingKey } from './display';
+import { contentLabel, headingKey, textResultMessage } from './display';
 import { useState } from 'react';
 import { cover, page, type View } from '../cloud';
 import type { Translate } from './i18n';
@@ -131,7 +131,10 @@ export function Works({ v, t, onTask, busy }: { v: View; t: Translate; onTask?: 
   return (
     <>
       {(v.works_unavailable || (v.status === 'completed' && !items.length)) && (
-        <p className="dly-note">{t(v.result_kind === 'text' ? 'textOnly' : v.result_kind === 'empty' ? 'emptyResult' : 'missingWorks')}</p>
+        <p className="dly-note">{t(v.result_kind === 'text' ? textResultMessage(v)
+          : v.result_kind === 'empty' ? 'emptyResult'
+          : v.historyOnly ? (v.code || v.works_unavailable ? 'historyUnavailable' : 'historyMissing')
+          : 'missingWorks')}</p>
       )}
       {v.status === 'completed' && v.result_kind === 'text' && v.text &&
         <p className="dly-text">{v.text}</p>}
@@ -157,7 +160,7 @@ export function Works({ v, t, onTask, busy }: { v: View; t: Translate; onTask?: 
                   </strong>
                   <small>
                     {kind} <span aria-hidden="true">·</span>{' '}
-                    {w.published ? t('publishedCloud') : t('draftCloud')}
+                    {w.published ? t('publishedCloud') : t('privateDraft')}
                   </small>
                   {onTask && w.task_id && w.available_actions.includes('continue_task') && (
                     <button type="button" className="dly-text-link" disabled={busy} onClick={() => onTask(w.task_id!)}>

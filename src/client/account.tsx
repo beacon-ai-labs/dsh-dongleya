@@ -3,6 +3,7 @@ import { scopes } from '../scopes';
 import { useEffect, useRef, useState } from 'react';
 import type { MessageKey, TranslatedProps } from './i18n';
 import {
+  accountChanged,
   loginErrorKey,
   LoginRequestError,
   requestLogin,
@@ -39,6 +40,19 @@ export function DongleyaAccountStatus({
     setPhase('signed_in');
   }
   const generation = useRef(0);
+  const [check, recheck] = useState(0);
+
+  useEffect(() => {
+    function reset() {
+      if (busy || !profile) return;
+      save(undefined);
+      setError(undefined);
+      setPhase('checking');
+      recheck(n => n + 1);
+    }
+    window.addEventListener(accountChanged, reset);
+    return () => window.removeEventListener(accountChanged, reset);
+  }, [busy, profile]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -55,12 +69,13 @@ export function DongleyaAccountStatus({
       })
       .catch((reason) => {
         if (controller.signal.aborted || id !== generation.current) return;
+        if (reason instanceof LoginRequestError && reason.baseUrl) setBaseUrl(reason.baseUrl);
         const key = reason instanceof LoginRequestError ? loginErrorKey(reason.code) : 'loginFailed';
         setPhase(key === 'fixedTokenRejected' ? 'unavailable' : 'signed_out');
-        if (key === 'fixedTokenRejected') setError(key);
+        if (key === 'fixedTokenRejected' || key === 'reconnectDevice' || key === 'deviceUnavailable') setError(key);
       });
     return () => controller.abort();
-  }, []);
+  }, [check]);
 
   async function connect() {
     const desktop = 'dshDesktop' in window;
@@ -119,6 +134,7 @@ export function DongleyaAccountStatus({
     } catch (reason) {
       tab?.close();
       if (id !== generation.current) return;
+      if (reason instanceof LoginRequestError && reason.baseUrl) setBaseUrl(reason.baseUrl);
       const key = reason instanceof LoginRequestError ? loginErrorKey(reason.code) : 'loginFailed';
       setChallenge(undefined);
       allow(false);
@@ -134,6 +150,7 @@ export function DongleyaAccountStatus({
     setError(undefined);
     try {
       const result = await requestLogin('logout', baseUrl);
+      if (result.base_url) setBaseUrl(result.base_url);
       if (result.revoked === false) setError('warningCloud');
       save(undefined);
       allow(false);
@@ -167,8 +184,9 @@ export function DongleyaAccountStatus({
   const challengeUrl = challenge && safeAuthorizeUrl(challenge);
   const pending = phase === 'pending';
   const locked = disabled || busy;
+  const deviceIssue = error === 'reconnectDevice' || error === 'deviceUnavailable';
   const status = pending ? 'loginPendingNotice' : phase === 'checking' ? 'accountChecking'
-    : profile ? 'accountSignedIn' : phase === 'unavailable' ? 'fixedTokenRejected' : 'accountSignedOut';
+    : deviceIssue ? error : profile ? 'accountSignedIn' : phase === 'unavailable' ? 'fixedTokenRejected' : 'accountSignedOut';
   return (
     <section className="dly-account" aria-labelledby={headingId}>
       <header className="dly-account-head">
@@ -179,7 +197,7 @@ export function DongleyaAccountStatus({
         <div className="dly-identity" role="status">
           <span data-connected={!!profile && !pending}>
             <span>
-              {!pending && profile?.account
+              {!pending && !deviceIssue && profile?.account
                 ? t('connectedAccount', { name: profile.account })
                 : t(status)}
             </span>
@@ -198,7 +216,7 @@ export function DongleyaAccountStatus({
               {t('goAuthorize')} <Glyph name="arrow" />
             </a>
           )}
-          {!pending && canExtend && (
+          {!pending && !deviceIssue && canExtend && (
             <button type="button" className="dly-text-link"
               disabled={locked || (error === 'active_tasks' && !detach)}
               onClick={() => void connect()}>
@@ -210,7 +228,17 @@ export function DongleyaAccountStatus({
               {t('tokens')} <Glyph name="arrow" />
             </a>
           )}
-          {phase === 'signed_out' && (
+          {error === 'deviceUnavailable' && (
+            <button type="button" className="dongleya-secondary" disabled={locked} onClick={() => {
+              setPhase('checking');
+              save(undefined);
+              setError(undefined);
+              recheck(n => n + 1);
+            }}>
+              {t('checkAuth')}
+            </button>
+          )}
+          {phase === 'signed_out' && !deviceIssue && (
             <button type="button" className="dongleya-primary" disabled={locked} onClick={() => void connect()}>
               {t(busy ? 'loginGettingLink' : 'accountConnect')}
             </button>
@@ -224,7 +252,7 @@ export function DongleyaAccountStatus({
             <button type="button" className="dongleya-secondary" disabled={disabled} onClick={() => void cancel()}>
               {t('cancelEdit')}
             </button>
-          ) : profile && !profile.fixed && (
+          ) : ((profile && !profile.fixed) || deviceIssue) && (
             <button type="button" className="dongleya-secondary" disabled={locked} onClick={() => void disconnect()}>
               {t('accountLogout')}
             </button>
@@ -232,7 +260,7 @@ export function DongleyaAccountStatus({
         </div>
       </div>
       {profile?.warning && <div role="alert">{t('warningCloud')}</div>}
-      {error && phase !== 'unavailable' && <div role="alert">{t(error)}</div>}
+      {error && !deviceIssue && phase !== 'unavailable' && <div role="alert">{t(error)}</div>}
       {error === 'active_tasks' && canExtend && (
         <label className="dly-account-consent">
           <input type="checkbox" disabled={locked} checked={detach} onChange={(e) => allow(e.target.checked)} />

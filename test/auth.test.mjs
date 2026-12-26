@@ -1,3 +1,4 @@
+import { deviceFields } from './cloud-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -52,7 +53,7 @@ test('PKCE OAuth browser login flow completes callback, verifies S256 verifier, 
   const started = await auth.startBrowserLogin(redirectUri, 'DSH-Test');
   const authorizeUrl = new URL(started.authorize_url);
   assert.equal(authorizeUrl.pathname, '/oauth/dsh/authorize');
-  assert.equal(authorizeUrl.searchParams.get('client_id'), 'dsh_plugin');
+  assert.equal(authorizeUrl.searchParams.get('client_id'), 'dsh_plugin_v2');
   assert.equal(authorizeUrl.searchParams.get('device_label'), 'DSH-Test');
   assert.equal(authorizeUrl.searchParams.get('code_challenge_method'), 'S256');
   assert.equal(authorizeUrl.searchParams.get('channel_link'), 'dsh_plugin');
@@ -70,6 +71,8 @@ test('PKCE OAuth browser login flow completes callback, verifies S256 verifier, 
       JSON.stringify({
         success: true,
         data: {
+          ...deviceFields({ tokenId: 'tok_1' }),
+          scope: 'content_asset:read content_asset:write',
           access_token: 'dlya_at_test_token_123',
           expires_in: 3600,
           token_id: 'tok_1',
@@ -93,6 +96,7 @@ test('PKCE OAuth browser login flow completes callback, verifies S256 verifier, 
       new URLSearchParams({ code: 'auth_code_1', state, iss: 'https://dongleya.qq.com' }),
     );
     assert.equal(ok, 'success');
+    assert.equal(capturedBody.client_id, 'dsh_plugin_v2');
     assert.equal(capturedBody.code, 'auth_code_1');
     assert.equal(capturedBody.redirect_uri, redirectUri);
     assert.equal(await auth.token(), 'dlya_at_test_token_123');

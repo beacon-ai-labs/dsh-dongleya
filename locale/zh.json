@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "懂了鸭互动创作",
-    "description": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。教师备课可制作月相变化、物理实验、几何演示等互动课件，也能做 3D 演示、知识小游戏和绘本。点名懂了鸭优先云端创作，本地制作无需登录懂了鸭，可选上传私有草稿。",
+    "description": "懂了鸭团队为 DSH 提供的官方互动创作插件。青少年 AI 伙伴「懂了鸭」帮你把想法变成互动课件、科学实验、3D 演示、知识小游戏和互动绘本。连接账号并确认需求后优先在云端创作，作品默认保存为私有草稿。也可在本地制作 HTML5，无需登录懂了鸭。",
     "detail": "docs/DETAIL.zh.md"
   },
   "messages": {
@@ -79,6 +79,20 @@
     "draftCloud": "草稿",
     "publishedCloud": "已发布",
     "emptyCloud": "暂无作品",
+    "answerSent": "正在提交回答…",
+    "confirmSent": "已收到确认，正在提交…",
+    "liveCreation": "正在创作…",
+    "waitTime": "已等待 {time}",
+    "historyUnavailable": "本轮已结束，当前连接未能取回作品。",
+    "historyText": "本轮只有文字答复。可查询原任务查看内容。",
+    "historyMissing": "本轮已结束。可查询原任务找回结果。",
+    "workNotice": "创作完成，请在原回复下方查看作品。",
+    "historyLoading": "正在恢复创作结果…",
+    "noHistoryAccess": "当前连接没有查询原任务的权限。",
+    "DEVICE_RECHECK": "授权已变化，请核对原任务的结果，勿重复提交。",
+    "reconnectDevice": "设备授权需要重新连接。请在插件设置中退出登录后重新授权。",
+    "deviceUnavailable": "暂时无法核实设备授权，请稍后重试。",
+    "privateDraft": "私有草稿",
     "missingWorks": "暂时无法读取本轮作品，可稍后查询状态。",
     "nextCloud": "下一页",
     "searchCloud": "搜索作品",

@@ -1,7 +1,7 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.2.2",
-  "description": "懂了鸭互动创作 · Dongleya for DSH。懂了鸭团队出品，支持云端创作和本地制作。教师可制作月相变化、物理实验和几何演示互动课件。本地无需登录懂了鸭，可选上传私有草稿。Create interactive lessons on moon phases, physics experiments and geometry with Dongleya. Cloud creation or local HTML with optional draft uploads.",
+  "version": "0.2.3",
+  "description": "懂了鸭互动创作 · Dongleya for DSH。懂了鸭团队出品，面向青少年的 AI 伙伴。确认后优先云端创作，默认保存为私有草稿。本地制作 HTML5 无需登录懂了鸭。Create interactive lessons, games and picture books in the cloud after confirmation. Private drafts by default. Local HTML5 needs no Dongleya login.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -44,8 +44,8 @@
     "catalog": {
       "category": "tools",
       "summary": {
-        "en": "Interactive courseware for DSH by the Dongleya team. Teach moon phases, physics experiments and geometry with interactive simulations, 3D demos, games and picture books. Ask Dongleya for cloud creation or work locally without a Dongleya login, with optional draft uploads.",
-        "zh": "懂了鸭互动创作由懂了鸭团队为 DSH 提供。教师备课可制作月相变化、物理实验、几何演示等互动课件，也能做 3D 演示、知识小游戏和绘本。点名懂了鸭优先云端创作，本地制作无需登录懂了鸭，可选上传私有草稿。"
+        "en": "An official DSH plugin from the Dongleya team. AhaDuck (Dongleya) is an AI companion for young learners. Create interactive lessons, simulations, 3D demos, games and picture books. Connect your account and confirm your idea to create in the cloud by default. Your work is saved as a private draft. You can also build HTML5 projects locally without signing in to Dongleya.",
+        "zh": "懂了鸭团队为 DSH 提供的官方互动创作插件。青少年 AI 伙伴「懂了鸭」帮你把想法变成互动课件、科学实验、3D 演示、知识小游戏和互动绘本。连接账号并确认需求后优先在云端创作，作品默认保存为私有草稿。也可在本地制作 HTML5，无需登录懂了鸭。"
       },
       "capabilities": [
         "tools",

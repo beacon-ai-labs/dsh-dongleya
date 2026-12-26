@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Dongleya",
-    "description": "Interactive courseware for DSH by the Dongleya team. Teach moon phases, physics experiments and geometry with interactive simulations, 3D demos, games and picture books. Ask Dongleya for cloud creation or work locally without a Dongleya login, with optional draft uploads.",
+    "description": "An official DSH plugin from the Dongleya team. AhaDuck (Dongleya) is an AI companion for young learners. Create interactive lessons, simulations, 3D demos, games and picture books. Connect your account and confirm your idea to create in the cloud by default. Your work is saved as a private draft. You can also build HTML5 projects locally without signing in to Dongleya.",
     "detail": "docs/DETAIL.en.md"
   },
   "messages": {
@@ -79,6 +79,20 @@
     "draftCloud": "Draft",
     "publishedCloud": "Published",
     "emptyCloud": "No works",
+    "answerSent": "Submitting your answer…",
+    "confirmSent": "Confirmation received. Submitting…",
+    "liveCreation": "Creating…",
+    "waitTime": "Waiting {time}",
+    "historyUnavailable": "This round ended, but the work could not be retrieved on this connection.",
+    "historyText": "This round returned text only. Check the original task to read it.",
+    "historyMissing": "This round ended. Check the original task to retrieve its result.",
+    "workNotice": "Your work is ready below the original reply.",
+    "historyLoading": "Restoring results…",
+    "noHistoryAccess": "This connection cannot read the original task.",
+    "DEVICE_RECHECK": "Access changed. Check the original task before submitting again.",
+    "reconnectDevice": "Sign out in the plugin settings, then reconnect this device.",
+    "deviceUnavailable": "Unable to check device access. Try again later.",
+    "privateDraft": "Private draft",
     "missingWorks": "Results are unavailable. Check the task again later.",
     "nextCloud": "Next page",
     "searchCloud": "Search works",

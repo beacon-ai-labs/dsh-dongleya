@@ -6,6 +6,7 @@ import {
 } from './auth';
 import type { Connection, DongleyaApi } from './api';
 import { answers, atComposer, check, keys, parameters, type Action, type Fields, type Result, type View } from './cloud';
+import { restoreReceipt, summarize } from './receipts';
 import { CreationMcp, CloudError } from './mcp';
 import { contentModes, parseScopes, toolScopes, type Scope, type RpcTool, type CloudTool } from './scopes';
 
@@ -22,6 +23,7 @@ interface Card {
   confirmUntil?: number;
   timer?: NodeJS.Timeout;
   method?: 'create_task' | 'reply_task';
+  dispatching?: boolean;
   revisionRound?: string;
   reverseLookup?: Set<string>;
   expires: number;
@@ -43,7 +45,25 @@ interface Card {
   acceptedAsk?: string;
   answers?: { origin: { round: string; ref: string }; rows: NonNullable<View['answerHistory']>[number] }[];
   restored?: boolean;
+  restoredAt?: number;
+  waitingSince?: number;
+  recovery?: Promise<void>;
   cooldown?: number;
+}
+class HistoryRead {
+  readers = 0;
+  result!: Promise<Result | undefined>;
+  private wake?: () => void;
+
+  // Release every follower of the obsolete request immediately. It may still
+  // finish on the server, so consume its response without applying it.
+  start(request: Promise<Result>) {
+    this.wake?.();
+    this.result = new Promise((resolve, reject) => {
+      this.wake = () => resolve(undefined);
+      request.then(resolve, reject);
+    });
+  }
 }
 interface Flight {
   phase: 'snapshot' | 'foreground' | 'background';
@@ -116,7 +136,7 @@ function failure(card: Card, error: unknown, fallback = 'error') {
   const status = login ? 'login_required' : e?.required ? 'scope_required' : fallback;
   patch(card, {
     status,
-    code: fixed ? 'FIXED_TOKEN' : login ? undefined : (e?.code ?? 'UNAVAILABLE'),
+    code: fixed ? 'FIXED_TOKEN' : login ? undefined : error instanceof LoginAttemptError ? error.code : (e?.code ?? 'UNAVAILABLE'),
     required: e?.required ?? (login ? toolScopes[card.view.tool] : undefined),
     retry_after_sec: e?.retryAfter,
   });
@@ -143,10 +163,10 @@ function publicView(card: Card): View {
 function cardHint(card: Card) {
   const v = card.view;
   if (v.status === 'pending_confirmation')
-    return '等你确认，尚未开始生成。请在懂了鸭卡片核对需求和积分提示，点击「确认并生成」。无需回复。';
+    return '若卡片仍在等待确认，请核对需求和积分提示，点击「确认并生成」。确认后，进度和结果会显示在懂了鸭卡片上，无需回复。';
   if (v.tool === 'create_task' && !v.unresolved && !v.fixed && card.intent && !card.intent.task_id &&
       ['login_required', 'scope_required'].includes(v.status))
-    return '尚未开始生成。请在懂了鸭卡片连接账号并授权云端创作，回到原卡核对需求并确认。无需回复或重发。';
+    return '若卡片提示连接账号，请按指引授权云端创作，再回到原卡核对需求并确认。进度和结果以卡片为准，无需回复或重发。';
   if (v.unresolved || v.status === 'outcome_unknown') return '请核对原请求，勿重新发起。';
   if (v.status === 'confirmation_expired') return '原请求未提交，可在卡片恢复确认。';
   if (v.status === 'completed' && v.works?.length && !v.works_unavailable)
@@ -160,6 +180,7 @@ export class Creation {
   private cards = new Map<string, Card>();
   private flights = new Map<string, Flight>();
   private writes = new Set<string>();
+  private historyReads = new Map<string, HistoryRead>();
   private answering = new Map<string, Promise<void>>();
   private timer: NodeJS.Timeout;
   private disposed = false;
@@ -172,7 +193,7 @@ export class Creation {
     this.timer = setInterval(() => {
       for (const [ref, card] of this.cards) {
         if (card.expires <= Date.now()) card.intent = undefined;
-        if (!card.view.busy && Date.now() - card.view.updated > 3600000)
+        if (!card.view.busy && Date.now() - Math.max(card.restoredAt ?? 0, card.view.updated) > 3600000)
           this.cards.delete(ref);
       }
     }, 15000);
@@ -181,6 +202,7 @@ export class Creation {
 
   reset() {
     this.mcp.clear();
+    this.historyReads.clear();
     for (const flight of this.flights.values()) flight.controller.abort();
     this.flights.clear();
     for (const card of this.cards.values()) {
@@ -188,7 +210,16 @@ export class Creation {
       card.cancel?.();
       card.intent = undefined;
     }
+    // A local logout can race a submitted write. Retain only a warning
+    // at its original turn, with no task data, retry key or old grant.
+    const pending = [...this.cards.values()].filter(card => card.dispatching);
     this.cards.clear();
+    if (!this.disposed && this.current()) {
+      for (const { view, session, call } of pending) {
+        const warning = this.newCard(view.tool, session, call, view.task_ref);
+        patch(warning, { status: 'outcome_unknown', code: 'DEVICE_RECHECK', unresolved: true });
+      }
+    }
   }
   dispose() {
     this.disposed = true;
@@ -235,29 +266,118 @@ export class Creation {
       updated: v.updated,
       key: card.key,
       digest: card.digest,
+      receipt: summarize(v, this.api.baseUrl),
     };
     await this.api.auth.record(card.connection, entry);
   }
 
   private async restore(session: string, ref: string) {
-    if (this.cards.has(ref)) return;
+    if (this.cards.has(ref)) return this.cards.get(ref);
     const c = await this.api.snapshot();
     const entry = (await this.api.auth.activities(c.id)).find((a) => a.ref === ref && session === a.session);
-    if (!entry) return;
+    if (!entry || !this.current() || this.disposed) return;
+    if (this.cards.has(ref)) return this.cards.get(ref);
     const card = this.newCard('wait_task', session, '', ref);
     card.connection = c.id;
     card.restored = true;
+    card.restoredAt = Date.now();
     if (entry.digest && unresolved(entry))
       card.reservation = { ref, digest: entry.digest, until: entry.updated + recoveryMs };
     patch(card, {
       status: entry.status === 'submitting' ? 'outcome_unknown' : entry.status,
       task_id: entry.task,
       round_id: entry.round,
+      ...(entry.status === 'completed' && (entry.historyIssue
+        ? { code: entry.historyIssue, works_unavailable: true }
+        : restoreReceipt(entry.receipt, this.api.baseUrl, entry.task, entry.round))),
       paused: true,
     });
     // A replay is not a new task event. Keep the original sort order.
     card.view.updated = entry.updated;
     return card;
+  }
+
+  private async bindHistory(card: Card) {
+    const c = await this.bind(card);
+    if (c.scopesKnown && !c.scopes.includes('creation:read')) throw new CloudError('noHistoryAccess');
+    return c;
+  }
+
+  private async invalidateHistory(card: Card, code: NonNullable<Activity['historyIssue']>) {
+    const { task_id, round_id } = card.view;
+    if (!card.connection || !task_id) return;
+    for (const other of this.cards.values()) {
+      const v = other.view;
+      if (other.connection !== card.connection || v.task_id !== task_id ||
+          v.round_id !== round_id || v.status !== 'completed') continue;
+      other.answers = undefined;
+      patch(other, { works: undefined, text: undefined, web_url: undefined, result_kind: undefined,
+        service_action: undefined, works_unavailable: true, code });
+      other.view.updated = v.updated;
+    }
+    await this.api.auth.invalidateHistory(card.connection, task_id, round_id, code);
+  }
+
+  private async fetchHistory(card: Card, task: string, round: string) {
+    const c = await this.bindHistory(card);
+    const tools = await this.mcp.list(c);
+    if (!tools.includes('wait_task')) throw this.missing(c, 'wait_task', tools);
+    const current = await this.bindHistory(card);
+    const data = await this.mcp.call(current, 'wait_task', { task_id: task, timeout_sec: 0 });
+    if (data.round_id !== round || data.status !== 'completed')
+      throw new CloudError('CREATION_VERSION_CONFLICT');
+    return data;
+  }
+
+  // Share only in-flight reads. A manual query takes precedence over an
+  // older automatic lookup, even if the earlier response arrives last.
+  private async recoverHistory(card: Card, manual = false) {
+    const v = card.view;
+    const task = v.task_id;
+    const round = v.round_id;
+    if (!task || !round) return;
+    const key = JSON.stringify([card.connection, task, round]);
+    const read = this.historyReads.get(key) ?? new HistoryRead();
+    if (manual || !read.readers) {
+      read.start(this.fetchHistory(card, task, round));
+      this.historyReads.set(key, read);
+    }
+    read.readers++;
+    const original = read.result;
+    const current = () => card.view === v && this.cards.get(v.task_ref) === card;
+    try {
+      while (current()) {
+        const request = read.result;
+        try {
+          const data = await request;
+          if (!data || request !== read.result) continue;
+          const c = await this.bindHistory(card);
+          if (!current() || request !== read.result) continue;
+          // Each reference saves its own display summary. Only an explicit
+          // refresh may show the full reply in its originating chat.
+          const saved = await this.api.auth.saveRecovered(c.id, card.session, v.task_ref, task, round,
+            summarize(data, this.api.baseUrl), manual || request !== original);
+          if (!current() || request !== read.result) continue;
+          if (saved?.historyIssue) return await this.invalidateHistory(card, saved.historyIssue);
+          if (manual && saved) update(card, data);
+          else patch(card, restoreReceipt(saved?.receipt, this.api.baseUrl, task, round) ?? { works_unavailable: true });
+          card.view.updated = v.updated;
+        } catch (err) {
+          if (!current() || request !== read.result) continue;
+          const code = err instanceof CloudError || err instanceof LoginAttemptError ? err.code : 'UNAVAILABLE';
+          if (code === 'NOT_FOUND' || code === 'noHistoryAccess' || code === 'AGENT_TOKEN_CREATION_NOT_ALLOWED')
+            await this.invalidateHistory(card, code === 'NOT_FOUND' ? code : 'noHistoryAccess');
+          else {
+            patch(card, { code });
+            card.view.updated = v.updated;
+          }
+        }
+        return;
+      }
+    } finally {
+      read.readers--;
+      if (!read.readers && this.historyReads.get(key) === read) this.historyReads.delete(key);
+    }
   }
 
   private async lookup(data: Fields) {
@@ -276,7 +396,11 @@ export class Creation {
     check(card && card.session === data.session);
     if (card.connection && !card.loginAttempt && card.view.status !== 'login_required' && card.view.code !== 'FIXED_TOKEN') {
       try {
-        await this.bind(card);
+        const current = await this.bind(card);
+        if (card.restored && card.view.status === 'completed' && current.scopesKnown &&
+            !current.scopes.includes('creation:read') && card.view.code !== 'noHistoryAccess') {
+          await this.invalidateHistory(card, 'noHistoryAccess');
+        }
       } catch (err) {
         const uncertain = card.view.status === 'outcome_unknown' || !!card.view.unresolved;
         if (!(err instanceof LoginRequired) || card.view.busy ||
@@ -412,11 +536,12 @@ export class Creation {
       if (card.reservation && Date.now() >= card.reservation.until) allowed.push('acknowledge');
       return allowed;
     }
+    if (v.code === 'noHistoryAccess' || v.code === 'NOT_FOUND') return [];
     if (missingRound(v)) return ['refresh'];
     if (card.restored) return v.task_id ? ['refresh'] : [];
     if (v.status === 'superseded') return v.task_id && v.tracking ? ['refresh'] : [];
     if (v.status === 'paused' && !v.round_id) return ['refresh', 'resume'];
-    if (!v.task_id || v.code === 'NOT_FOUND' || !card.connection || v.status === 'cancelled') return [];
+    if (!v.task_id || !card.connection || v.status === 'cancelled') return [];
     const available: Action[] = v.tracking === false ? [] : ['refresh'];
     if (canStop) available.push('stop');
     if (
@@ -452,12 +577,13 @@ export class Creation {
 
   // No archived tasks, prompts or capabilities are returned by session discovery.
   async dock(data: Fields) {
-    keys(data, ['session', 'dock']);
+    keys(data, ['session', 'dock', 'watch']);
+    check(data.watch === undefined || data.watch === true);
     const session = data.session;
     check(this.current() && data.dock === true && typeof session === 'string' && session);
     const candidates = [...this.cards.values()].filter(card => card.session === session &&
       !card.restored && !card.dockHidden && Date.now() - card.view.updated <= 3600000);
-    const connection = candidates.some(card => card.connection)
+    const connection = data.watch || candidates.some(card => card.connection)
       ? await this.api.snapshot().catch(() => undefined) : undefined;
     check(this.current());
     const refs: string[] = [];
@@ -470,6 +596,12 @@ export class Creation {
       if (atComposer({ ...card.view, notice: card.notice, dockHidden: card.dockHidden, buttons }))
         refs.push(card.view.task_ref);
     }
+    // Only the owner UI watches the connection. Token rotation must not close
+    // an editor or reveal a credential, user ID or task to the client.
+    if (data.watch) return { refs, accountRevision: hash({
+      site: this.api.baseUrl, id: connection?.id,
+      scopes: connection?.scopesKnown ? [...connection.scopes].sort() : undefined,
+    }) };
     return { refs };
   }
 
@@ -486,6 +618,12 @@ export class Creation {
 
   async view(data: Fields): Promise<View> {
     const card = await this.lookup(data);
+    if (data.recover === true && data.ref === card.view.task_ref && card.restored && card.view.status === 'completed' &&
+        card.view.task_id && card.view.round_id && !card.view.result_kind && !card.view.code && !card.view.busy) {
+      await (card.recovery ??= this.recoverHistory(card));
+      await this.lookup(data);
+      check(this.cards.get(card.view.task_ref) === card);
+    }
     if (card.loginAttempt) {
       card.connecting ??= this.finishLogin(card, card.loginAttempt).finally(() => { card.connecting = undefined; });
       await card.connecting;
@@ -538,6 +676,8 @@ export class Creation {
       loginAttempt: card.loginAttempt,
       loginIssue: card.loginIssue,
       historyOnly: card.restored,
+      waitingMs: card.waitingSince !== undefined && card.view.status === 'running' && !card.view.paused
+        ? Math.max(0, Date.now() - card.waitingSince) : undefined,
       answerHistory: log?.map((entry) => entry.rows),
       answerOrigins: log?.map((entry) => entry.origin),
       query: card.query,
@@ -772,6 +912,17 @@ export class Creation {
     } else if (action === 'cancelWait') card.cancel?.();
     else {
       const v = card.view;
+      if (action === 'refresh' && card.restored && v.status === 'completed' && v.task_id && v.round_id) {
+        // A later edit is a different round. A refresh here cannot take it over.
+        patch(card, { busy: true });
+        try {
+          await this.recoverHistory(card, true);
+        } finally {
+          patch(card, { busy: false, paused: true });
+          card.view.updated = v.updated;
+        }
+        return { ok: true };
+      }
       if (action === 'refresh' && v.status === 'outcome_unknown') {
         const state = await this.mcp.call(c, 'wait_task', { task_id: v.task_id, timeout_sec: 0 });
         // A snapshot alone cannot identify a submission that lost its receipt.
@@ -968,7 +1119,7 @@ export class Creation {
           });
       }
       const tools = await this.mcp.list(c, signal).catch((e) => {
-        if (e instanceof LoginRequired || e instanceof FixedTokenRejected) throw e;
+        if (e instanceof LoginRequired || e instanceof FixedTokenRejected || e instanceof LoginAttemptError) throw e;
         return undefined;
       });
       card.tools = tools;
@@ -1166,8 +1317,12 @@ export class Creation {
       }
       await this.remember(card);
       const current = await this.bind(card);
-      sent = true;
-      const accepted = await this.mcp.call(current, card.method!, { ...args, idempotency_key: card.key });
+      const accepted = await this.mcp.call(current, card.method!, { ...args, idempotency_key: card.key }, undefined, () => {
+        check(this.cards.get(card.view.task_ref) === card);
+        sent = true;
+        card.dispatching = current.device;
+      });
+      if (this.cards.get(card.view.task_ref) !== card) return;
       if (Array.isArray(args.answers)) card.acceptedAsk = args.answers[0]?.ask_id;
       card.reservation = undefined;
       update(card, accepted);
@@ -1175,8 +1330,9 @@ export class Creation {
       await this.persistTask(card);
       return ['submitted', 'running', 'completed'].includes(accepted.status);
     } catch (err) {
+      if (this.cards.get(card.view.task_ref) !== card) return;
       const uncertain =
-        retry ||
+        retry || (card.dispatching && err instanceof LoginRequired) ||
         (sent &&
           err instanceof CloudError &&
           (err.unknownOutcome || err.code === 'IDEMPOTENCY_STORE_UNAVAILABLE'));
@@ -1205,6 +1361,7 @@ export class Creation {
       if (!uncertain && card.view.status === 'scope_required' && card.intent && !args.task_id)
         card.key = card.digest = undefined;
     } finally {
+      card.dispatching = undefined;
       this.writes.delete(c.id);
       patch(card, { busy: false });
     }
@@ -1308,6 +1465,7 @@ export class Creation {
         if ((!signal?.aborted && card.view.status === 'completed' && !card.view.code) ||
             (!signal && interruption)) this.notifyResult(card);
       }
+      card.waitingSince = undefined;
       card.background = card.autoTrack = undefined;
       patch(card, { busy: false });
     }
@@ -1395,6 +1553,7 @@ export class Creation {
         })
         .finally(() => { if (this.flights.get(key)?.controller === controller) this.flights.delete(key); });
     }
+    card.waitingSince = seconds > 0 ? Date.now() : undefined;
     card.autoTrack = !signal && seconds > 0;
     card.background = [...flight.subscribers].some(s => s.background) || undefined;
     flight.subscribers.add(card);
@@ -1467,7 +1626,7 @@ export class Creation {
         for (const card of subscribers) {
           const old = card.view;
           if (this.applyWait(card, data)) changed = true;
-          if (old.round_id !== data.round_id || old.status !== data.status || (!card.key && longs <= 1))
+          if (old.round_id !== data.round_id || old.status !== data.status || data.status === 'completed' || (!card.key && longs <= 1))
             await this.persistTask(card);
         }
         if (!changed && (seconds || first.key) && data.status === 'completed' && data.works_unavailable && saves++ < 2) {

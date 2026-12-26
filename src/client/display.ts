@@ -13,6 +13,14 @@ export function contentLabel(t: Translate, ...values: (string | undefined)[]) {
   return t('kind-other');
 }
 
+export function submissionMessage(v: View) {
+  return v.questions?.length ? 'answerSent' : 'confirmSent';
+}
+
+export function textResultMessage(v: View) {
+  return v.historyOnly && !v.text ? 'historyText' : 'textOnly';
+}
+
 export function headingKey(tool: View['tool']) {
   return tool === 'list_tasks' ? 'tasksHeading' : tool === 'list_works' ? 'worksHeading' : tool === 'get_account' ? 'creditsHeading' : 'cloud';
 }
@@ -82,6 +90,12 @@ export function auditOffer(text: string) {
   } catch {
     // Plain audit text is still useful if the optional action is malformed.
   }
+}
+
+export function waitingTime(ms?: number) {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return;
+  const seconds = Math.floor(ms / 1000);
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
 // Only use the latest reported activity. A step failure is not a task outcome.

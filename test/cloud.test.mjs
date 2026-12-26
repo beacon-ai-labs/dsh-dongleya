@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { site, modules, credentials, stored } from './cloud-fixtures.mjs';
+import { deviceFields, site, modules, credentials, stored } from './cloud-fixtures.mjs';
 
 const {
   Creation,
@@ -1500,7 +1500,7 @@ for (const scenario of [
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
       if (url.endsWith('/token')) return Response.json({ success: true, data: {
-        access_token: fresh.accessToken, token_id: fresh.tokenId, user: fresh.user, scope, expires_in: 3600,
+        ...deviceFields(fresh), access_token: fresh.accessToken, token_id: fresh.tokenId, user: fresh.user, scope, expires_in: 3600,
       } });
       if (url.endsWith('/whoami') && ++checks === 1 && scenario.endsWith('outage') && scenario !== 'tools outage')
         return new Response('unavailable', { status: 502 });

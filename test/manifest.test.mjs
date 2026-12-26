@@ -109,7 +109,9 @@ test('search metadata identifies the author, local sign-in boundary and optional
   ])
     assert.ok(pkg.keywords.includes(term), term);
   assert.match(pkg.description, /懂了鸭团队.*无需登录懂了鸭/);
-  assert.match(pkg.dsh.catalog.summary.en, /Dongleya team.*without a Dongleya login.*optional/i);
+  assert.match(pkg.description, /青少年.*确认.*云端.*私有草稿.*HTML5/);
+  assert.match(pkg.dsh.catalog.summary.zh, /青少年.*确认.*云端.*私有草稿.*HTML5.*无需登录懂了鸭/);
+  assert.match(pkg.dsh.catalog.summary.en, /Dongleya team.*young learners.*confirm.*cloud.*private draft.*HTML5.*without signing in/i);
   assert.equal(readFileSync('README.md', 'utf8'), readFileSync('README.zh.md', 'utf8'));
 });
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseScopes, type Scope } from './scopes';
-import { DongleyaAuthorization, type DongleyaUserSummary, FixedTokenRejected, LoginRequired } from './auth';
+import { DongleyaAuthorization, type DongleyaUserSummary, FixedTokenRejected, LoginAttemptError, LoginRequired } from './auth';
 
 export const DONGLEYA_PLUGIN_SKILL_NAME = 'dsh-dongleya';
 export const DONGLEYA_PLUGIN_SKILL_VERSION = '2.8.6';
@@ -29,6 +29,7 @@ export interface Connection {
   id: string;
   scopes: Scope[];
   scopesKnown?: boolean;
+  device?: boolean;
 }
 
 export interface WhoamiResult {
@@ -64,6 +65,12 @@ export class DongleyaApiError extends Error {
   }
 }
 
+export class DeviceRequestUnconfirmed extends Error {
+  constructor() {
+    super('未能确认操作结果，请在懂了鸭核对原请求，勿重复提交。');
+  }
+}
+
 export class DongleyaApi {
   constructor(
     readonly baseUrl: string,
@@ -85,7 +92,7 @@ export class DongleyaApi {
     }
     this.fixed = undefined;
     const auth = await this.auth.connection();
-    return { token: auth.accessToken, fixed: false, id: auth.connectionId,
+    return { token: auth.accessToken, fixed: false, id: auth.connectionId, device: !!auth.device,
       scopes: auth.optionalScopes ?? [], scopesKnown: auth.optionalScopes !== undefined };
   }
 
@@ -93,6 +100,50 @@ export class DongleyaApi {
     if (fixed) throw new FixedTokenRejected();
     await this.auth.invalidate(token);
     throw new LoginRequired();
+  }
+
+  // Only idempotent reads may be sent again. In particular wait_task can save
+  // a work, so an expired in-flight wait must go back to the original card.
+  async fetchWithAccess(
+    connection: Connection, path: string, body: string | undefined, timeoutMs: number,
+    safeRead: boolean, signal?: AbortSignal, onSend?: () => void,
+  ) {
+    const access = async (rejected?: string) => {
+      if (!connection.device) return connection.token;
+      if (this.usesFixedToken) throw new LoginRequired();
+      return (await this.auth.forRequest(connection.id, timeoutMs, rejected, signal)).accessToken;
+    };
+    signal?.throwIfAborted();
+    let token = await access();
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      const deadline = AbortSignal.timeout(timeoutMs);
+      onSend?.();
+      const response = await fetch(this.baseUrl + path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {
+          'X-Agent-Token': token,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        body, redirect: 'error', cache: 'no-store',
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      });
+      if (response.status !== 401) {
+        if (connection.device && (await this.snapshot()).id !== connection.id) throw new LoginRequired();
+        return { response, token };
+      }
+      await response.body?.cancel().catch(() => {});
+      if (!connection.device) return this.handleUnauthorized(token, connection.fixed);
+      if (attempt) throw new LoginAttemptError('reconnectDevice');
+      try {
+        token = await access(token);
+      } catch (err) {
+        // Even a definitive refresh failure says nothing about a write that
+        // was already sent. Keep the original action in the unconfirmed flow.
+        if (safeRead) throw err;
+      }
+      if (!safeRead) throw new DeviceRequestUnconfirmed();
+    }
   }
 
   private async requestJson<T>(
@@ -105,21 +156,10 @@ export class DongleyaApi {
       connection?: Connection;
     } = {},
   ): Promise<T> {
-    const { token, fixed } = options.connection ?? (await this.snapshot());
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 30_000);
-    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: options.method ?? 'GET',
-      headers: {
-        'X-Agent-Token': token,
-        ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      cache: 'no-store',
-      redirect: 'error',
-      signal,
-    });
+    const connection = options.connection ?? await this.snapshot();
+    const { response, token } = await this.fetchWithAccess(connection, path,
+      options.body === undefined ? undefined : JSON.stringify(options.body), options.timeoutMs ?? 30000,
+      options.method !== 'POST', options.signal);
 
     const payload = (await response.json().catch(() => null)) as {
       success?: boolean;
@@ -128,10 +168,6 @@ export class DongleyaApi {
       error?: string | { message?: string; code?: string | number };
       code?: string | number;
     } | null;
-
-    if (response.status === 401) {
-      return this.handleUnauthorized(token, fixed);
-    }
 
     if (!response.ok || payload?.success === false) {
       const msg = `懂了鸭接口请求失败（HTTP ${response.status}）`;
@@ -142,44 +178,29 @@ export class DongleyaApi {
     if (!payload || !('data' in payload)) {
       throw new DongleyaApiError('懂了鸭接口返回格式异常。', response.status);
     }
+    if (connection.device) {
+      if ((await this.snapshot()).id !== connection.id) throw new LoginRequired();
+      if (path === '/api/oauth/dsh/whoami') connection.token = token;
+    }
     return payload.data as T;
   }
 
   private async callMcpTool<T>(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    const { token, fixed } = await this.snapshot();
-    const timeout = AbortSignal.timeout(30_000);
-    const mergedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-
-    const response = await fetch(`${this.baseUrl}/api/mcp/agent/content-assets`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'X-Agent-Token': token,
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tools/call',
-        params: { name, arguments: args },
-      }),
-      cache: 'no-store',
-      redirect: 'error',
-      signal: mergedSignal,
-    });
-
-    if (response.status === 401) {
-      return this.handleUnauthorized(token, fixed);
-    }
+    const connection = await this.snapshot();
+    const { response } = await this.fetchWithAccess(connection, '/api/mcp/agent/content-assets',
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      30000, name === 'get_my_html_upload_limit' || name === 'get_my_draft_source', signal);
 
     const rpc = (await response.json().catch(() => null)) as {
       result?: { content?: { type?: string; text?: string }[] };
       error?: { message?: string; data?: { code?: string | number } };
     } | null;
 
+    if (connection.device && (await this.snapshot()).id !== connection.id) throw new LoginRequired();
     if (!response.ok || rpc?.error) {
       const code = rpc?.error?.data?.code;
       if (response.status === 403 || code === 40100 || code === 40101) {
-        if (fixed) throw new FixedTokenRejected();
+        if (connection.fixed) throw new FixedTokenRejected();
       }
       throw new DongleyaApiError(`MCP 调用失败（HTTP ${response.status}）`, response.status, code);
     }
@@ -200,6 +221,12 @@ export class DongleyaApi {
       timeoutMs: 10_000,
     });
     if (!info?.user) throw new DongleyaApiError('账号信息无效。', 502);
+    if (connection.device) {
+      const auth = await this.auth.connection();
+      if (connection.id !== auth.connectionId || info.token?.id !== auth.tokenId ||
+          (auth.user?.displayId && info.user.displayId && info.user.displayId !== auth.user.displayId))
+        throw new LoginAttemptError('connection_changed');
+    }
     if (!connection.fixed) await this.auth.sync(connection.token, info.user, info.scope);
     else this.fixed = { ...connection, scopes: parseScopes(info.scope), scopesKnown: typeof info.scope === 'string' };
     return info;
@@ -249,6 +276,7 @@ export class DongleyaApi {
 
     const timeout = AbortSignal.timeout(60_000);
     const uploadSignal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+    if (connection.device) await this.auth.forRequest(connection.id, 60000, undefined, uploadSignal);
     const uploadResponse = await fetch(prepared.uploadUrl, {
       method: 'POST',
       headers: { Authorization: `Bearer ${prepared.uploadToken}` },
@@ -294,24 +322,10 @@ export class DongleyaApi {
     return this.callMcpTool<DraftSourceResult>('get_my_draft_source', { creationId }, signal);
   }
 
-  /** 退出登录：清除本地凭证并通知服务端撤销对应个人令牌。 */
+  /** 先断开本地连接，禁止在途刷新重新写入，再请求撤销该设备。 */
   async logout(signal?: AbortSignal): Promise<{ status: 'signed_out' | 'already_signed_out'; revoked?: boolean }> {
-    const { previousToken, hadPending } = await this.auth.clearAuthorization(signal);
-    if (!previousToken) {
-      return { status: hadPending ? 'signed_out' : 'already_signed_out' };
-    }
-    try {
-      const response = await fetch(`${this.baseUrl}/api/oauth/dsh/revoke`, {
-        method: 'POST',
-        headers: { 'X-Agent-Token': previousToken },
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(4000),
-      });
-      await response.body?.cancel().catch(() => {});
-      return { status: 'signed_out', revoked: response.ok };
-    } catch {
-      return { status: 'signed_out', revoked: false };
-    }
+    const { previous, hadPending } = await this.auth.clearAuthorization(signal);
+    if (!previous) return { status: hadPending ? 'signed_out' : 'already_signed_out' };
+    return { status: 'signed_out', revoked: await this.auth.revoke(previous) };
   }
 }
