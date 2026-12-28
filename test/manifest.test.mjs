@@ -54,6 +54,8 @@ test('package.json declares valid dsh.bundle, static client.inject, and prerelea
     assert.match(intro, lang === 'zh' ? /点击封面.*浏览器/ : /click a cover.*browser/i);
     assert.doesNotMatch(intro, /免费|登录|积分|\bfree\b|sign in|credits/i);
     assert.equal(locale.meta.description, pkg.dsh.catalog.summary[lang]);
+    const enableStep = readme.split('\n').find(line => line.startsWith('3.') && /立即启用|Enable now/.test(line));
+    assert.match(enableStep, lang === 'zh' ? /插件 → 我的.*已安装/ : /Plugins → My plugins.*Installed/);
     const add = lang === 'zh' ? '补充权限' : 'Add permissions';
     assert.equal(locale.messages.addAccess, add);
     assert.ok(readme.includes(lang === 'zh' ? '「' + add + '」' : '**' + add + '**'));
@@ -125,5 +127,27 @@ test('teaching keywords and phone-first checks ship together', () => {
     const body = readFileSync(path.join(root, file), 'utf8');
     assert.match(body, /390×844.*1440×810/);
     assert.match(body, /352×447/);
+  }
+});
+
+test('DSH peers cover supported release candidates and agree with the lockfile and published index', async () => {
+  const { default: semver } = await import('semver');
+  const read = (file) => JSON.parse(readFileSync(path.join(root, file), 'utf8'));
+  const pkg = read('package.json');
+  const locked = read('package-lock.json').packages[''];
+  const latest = read('index.json').plugins[0].versions[0];
+  assert.deepEqual(locked.peerDependencies, pkg.peerDependencies);
+  assert.equal(locked.engines.dsh, pkg.engines.dsh);
+  assert.equal(latest.engines.dsh, pkg.engines.dsh);
+  const peers = Object.entries(pkg.peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'));
+  assert.equal(peers.length, 5);
+  for (const [name, range] of peers) {
+    for (const version of ['0.2.1-rc.1', '0.2.2-rc.1', '0.2.2', '0.3.0-rc.5', '0.3.1', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.0', '0.4.1']) {
+      assert.ok(semver.satisfies(version, range), name + ' ' + version);
+      assert.ok(semver.satisfies(version, pkg.engines.dsh, { includePrerelease: true }));
+    }
+    for (const version of ['0.2.0', '0.4.0-beta.1', '0.4.0-rc.0', '0.5.0-rc.1', '0.5.0']) {
+      assert.equal(semver.satisfies(version, range, { includePrerelease: true }), false, name + ' ' + version);
+    }
   }
 });

@@ -55,10 +55,14 @@ export type UpdateLifecycleState =
   | 'restart_required'
   | 'error';
 
+export type InstallSource = 'npm' | 'git' | 'archive' | 'local' | 'unknown';
+
 export interface PluginUpdateStatus {
+  installSource: InstallSource;
   packageName: string;
   installedVersion: string;
   availableVersion?: string;
+  restartVersion?: string;
   hasUpdate: boolean;
   canSelfUpdate: boolean;
   unsupportedReason?: string;
@@ -175,58 +179,58 @@ function defaultStateFilePath(packageName: string): string {
   return join(home, packageName, 'auto-update.json');
 }
 
-function isNonRegistrySource(source: string | undefined): boolean {
-  if (!source) return false;
-  const trimmed = source.trim().toLowerCase();
-  if (!trimmed) return false;
-  return (
-    trimmed.startsWith('file:')
-    || trimmed.startsWith('link:')
-    || trimmed.startsWith('workspace:')
-    || trimmed.startsWith('git:')
-    || trimmed.startsWith('git+')
-    || trimmed.startsWith('github:')
-    || trimmed.startsWith('gitlab:')
-    || trimmed.startsWith('bitbucket:')
-    || trimmed.startsWith('http://')
-    || trimmed.startsWith('https://')
-    || trimmed.startsWith('/')
-    || trimmed.startsWith('./')
-    || trimmed.startsWith('../')
-    || trimmed.startsWith('~/')
-    || /^[a-z]:[\\/]/iu.test(trimmed)
-    || trimmed.endsWith('.tgz')
-    || trimmed.endsWith('.tar.gz')
-  );
+// DSH 的 source 可能含本机路径、仓库地址或查询参数。只向客户端发送分类。
+function installSourceOf(bundle: BundleRecord): InstallSource {
+  const source = bundle.source?.trim() ?? '';
+  const prefix = bundle.name + '@';
+  const spec = source.startsWith(prefix) ? source.slice(prefix.length).trim() : source;
+  if (bundle.update === 'git') return 'git';
+  if (/\.(?:tgz|tar\.gz)(?:[?#]|$)/iu.test(spec)) return 'archive';
+  if (bundle.update === 'local' || /^(?:file:|link:|workspace:|[a-z]:[\\/]|[\\/]|(?:\.{1,2}|~)(?:[\\/]|$))/iu.test(spec)) {
+    return 'local';
+  }
+  if (/^(?:git(?:\+[\w.-]+)?:|git@|github:|gitlab:|bitbucket:|gist:|ssh:\/\/)/iu.test(spec)
+    || /^https?:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/[^/?#]+\/[^/?#]+(?:[/?#]|$)/iu.test(spec)
+    || /^https?:\/\/[^?#]+\.git(?:[?#]|$)/iu.test(spec)) return 'git';
+  if (!source && bundle.update === 'registry') return 'npm';
+  if (source === bundle.name || (source.startsWith(prefix) && /^[\w.*~^<>=| +\-]+$/u.test(spec))) return 'npm';
+  return 'unknown';
+}
+
+interface UpdateCapability {
+  installSource: InstallSource;
+  canSelfUpdate: boolean;
+  useRegistryUpdate: boolean;
+  unsupportedReason?: string;
+}
+
+function unavailable(unsupportedReason: string, installSource: InstallSource = 'unknown'): UpdateCapability {
+  return { installSource, canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason };
 }
 
 function evaluateBundleCapability(
   bundle: BundleRecord | undefined,
-  packageName: string,
-): { canSelfUpdate: boolean; useRegistryUpdate: boolean; unsupportedReason?: string } {
-  if (!bundle || !bundle.installed || !bundle.enabled) {
-    return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: 'not_profile_install' };
+  pm: DshPluginManager,
+): UpdateCapability {
+  if (!bundle?.enabled || bundle.availability === 'missing') {
+    return unavailable('not_profile_install');
   }
-  if (bundle.name !== packageName || bundle.availability !== 'profile') {
-    return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: 'not_profile_install' };
+  const source = installSourceOf(bundle);
+  // DSH 随附的插件可以已启用，但未在用户配置中声明安装。
+  if (bundle.availability === 'installation' || bundle.official || bundle.removable === false || bundle.readOnlyReason) {
+    return unavailable('readonly_install', source);
   }
-  if (bundle.official || bundle.removable === false || bundle.readOnlyReason) {
-    return {
-      canSelfUpdate: false,
-      useRegistryUpdate: false,
-      unsupportedReason: bundle.readOnlyReason || 'readonly_install',
-    };
+  if (!bundle.installed || bundle.availability !== 'profile') return unavailable('not_profile_install');
+  if (source !== 'npm' || (bundle.update !== undefined && bundle.update !== 'registry')) {
+    return unavailable('non_registry_install', source);
   }
-  if ((bundle.update !== undefined && bundle.update !== 'registry') || isNonRegistrySource(bundle.source)) {
-    return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: 'non_registry_install' };
+  if (bundle.version && !parseSemver(bundle.version)) return unavailable('invalid_version', source);
+  // 新宿主未给出 update 时，不能绕过其限制改走安装接口。旧宿主只提供 installBundle。
+  const useRegistryUpdate = typeof pm.updateBundle === 'function';
+  if (useRegistryUpdate ? bundle.update !== 'registry' : typeof pm.installBundle !== 'function') {
+    return unavailable('update_unavailable', source);
   }
-  if (bundle.version && !parseSemver(bundle.version)) {
-    return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: 'invalid_version' };
-  }
-  return {
-    canSelfUpdate: true,
-    useRegistryUpdate: bundle.update === 'registry',
-  };
+  return { installSource: source, canSelfUpdate: true, useRegistryUpdate };
 }
 
 function extractApplicationResult(raw: unknown): string | undefined {
@@ -258,11 +262,11 @@ export class DongleyaUpdater {
   private autoLoaded = false;
   private state: UpdateLifecycleState = 'idle';
   private availableVersion?: string;
+  private restartVersion?: string;
   private availableRegistry?: string;
   private lastCheckedAt?: number;
   private errorMessage?: string;
-  private canSelfUpdate = false;
-  private unsupportedReason?: string;
+  private capability = unavailable('plugin_manager_unavailable');
 
   private timer?: ReturnType<typeof setTimeout>;
   private retryDelayMs = RETRY_BASE_MS;
@@ -291,31 +295,19 @@ export class DongleyaUpdater {
     }
   }
 
-  private async refreshBundleCapability(): Promise<{
-    bundle?: BundleRecord;
-    canSelfUpdate: boolean;
-    useRegistryUpdate: boolean;
-    unsupportedReason?: string;
-  }> {
-    const pm = this.getPluginManager();
-    if (!pm || typeof pm.listBundles !== 'function') {
-      this.canSelfUpdate = false;
-      this.unsupportedReason = 'plugin_manager_unavailable';
-      return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: this.unsupportedReason };
-    }
+  private async refreshBundleCapability() {
+    let pm: DshPluginManager | undefined;
+    let bundle: BundleRecord | undefined;
     try {
-      const rows = await pm.listBundles({ names: [this.packageName] });
-      const bundle = rows.find((item) => item.name === this.packageName && item.installed && item.enabled)
-        ?? rows.find((item) => item.name === this.packageName);
-      const capability = evaluateBundleCapability(bundle, this.packageName);
-      this.canSelfUpdate = capability.canSelfUpdate;
-      this.unsupportedReason = capability.unsupportedReason;
-      return { bundle, ...capability };
+      pm = this.getPluginManager();
+      const rows = await pm?.listBundles({ names: [this.packageName] });
+      const active = rows?.filter((item) => item.name === this.packageName && item.enabled);
+      bundle = active?.find((item) => item.installed && item.availability === 'profile') ?? active?.[0];
+      this.capability = pm ? evaluateBundleCapability(bundle, pm) : unavailable('plugin_manager_unavailable');
     } catch {
-      this.canSelfUpdate = false;
-      this.unsupportedReason = 'plugin_manager_unavailable';
-      return { canSelfUpdate: false, useRegistryUpdate: false, unsupportedReason: this.unsupportedReason };
+      this.capability = unavailable('plugin_manager_unavailable');
     }
+    return { pm, bundle, ...this.capability };
   }
 
   async getStatus(): Promise<PluginUpdateStatus> {
@@ -332,9 +324,11 @@ export class DongleyaUpdater {
       packageName: this.packageName,
       installedVersion: this.installedVersion,
       ...(this.availableVersion ? { availableVersion: this.availableVersion } : {}),
+      ...(this.restartVersion ? { restartVersion: this.restartVersion } : {}),
       hasUpdate,
-      canSelfUpdate: this.canSelfUpdate,
-      ...(this.unsupportedReason ? { unsupportedReason: this.unsupportedReason } : {}),
+      installSource: this.capability.installSource,
+      canSelfUpdate: this.capability.canSelfUpdate,
+      ...(this.capability.unsupportedReason ? { unsupportedReason: this.capability.unsupportedReason } : {}),
       autoUpdate: this.autoUpdate,
       state: this.state,
       ...(this.availableRegistry ? { registry: this.availableRegistry } : {}),
@@ -370,7 +364,7 @@ export class DongleyaUpdater {
 
   async check(options: { autoInstall?: boolean; signal?: AbortSignal } = {}): Promise<PluginUpdateStatus> {
     if (this.inFlight) return this.inFlight;
-    this.inFlight = this.runCheckAndMaybeUpdate(Boolean(options.autoInstall), options.signal).finally(() => {
+    this.inFlight = this.runCheckAndMaybeUpdate(options.autoInstall ? 'auto' : 'check', options.signal).finally(() => {
       this.inFlight = undefined;
     });
     return this.inFlight;
@@ -378,17 +372,18 @@ export class DongleyaUpdater {
 
   async update(signal?: AbortSignal): Promise<PluginUpdateStatus> {
     if (this.inFlight) return this.inFlight;
-    this.inFlight = this.runCheckAndMaybeUpdate(true, signal).finally(() => {
+    this.inFlight = this.runCheckAndMaybeUpdate('manual', signal).finally(() => {
       this.inFlight = undefined;
     });
     return this.inFlight;
   }
 
   private async runCheckAndMaybeUpdate(
-    shouldInstall: boolean,
+    mode: 'check' | 'auto' | 'manual',
     signal?: AbortSignal,
   ): Promise<PluginUpdateStatus> {
     await this.ensureAutoLoaded();
+    if (mode === 'auto' && (this.stopped || !this.autoUpdate)) return this.snapshot();
     if (this.state === 'applied' || this.state === 'restart_required') {
       await this.refreshBundleCapability();
       return this.snapshot();
@@ -402,7 +397,7 @@ export class DongleyaUpdater {
       latest = await fetchLatestNpmRelease(this.packageName, this.registries, this.fetchImpl, signal);
     } catch (error) {
       this.state = 'error';
-      this.errorMessage = error instanceof Error ? error.message : '检查更新失败';
+      this.errorMessage = error instanceof Error && error.name === 'TimeoutError' ? '检查更新超时' : '检查更新失败';
       await this.refreshBundleCapability();
       return this.snapshot();
     }
@@ -419,18 +414,15 @@ export class DongleyaUpdater {
     }
 
     const bundleVersion = capability.bundle?.version;
-    if (bundleVersion && compareSemver(bundleVersion, latest.version) >= 0) {
+    if (capability.canSelfUpdate && bundleVersion && compareSemver(bundleVersion, latest.version) >= 0) {
+      this.restartVersion = bundleVersion;
       this.state = 'restart_required';
+      this.stopTimer();
       return this.snapshot();
     }
 
-    if (!shouldInstall || !capability.canSelfUpdate) {
-      this.state = 'available';
-      return this.snapshot();
-    }
-
-    const pm = this.getPluginManager();
-    if (!pm) {
+    const { pm } = capability;
+    if (mode === 'check' || (mode === 'auto' && (this.stopped || !this.autoUpdate)) || !capability.canSelfUpdate || !pm) {
       this.state = 'available';
       return this.snapshot();
     }
@@ -443,7 +435,7 @@ export class DongleyaUpdater {
           registry: latest.registry,
           saveExact: true,
         });
-      } else if (typeof pm.installBundle === 'function') {
+      } else if (!capability.useRegistryUpdate && typeof pm.installBundle === 'function') {
         rawResult = await pm.installBundle(`${this.packageName}@${latest.version}`, {
           registry: latest.registry,
           saveExact: true,
@@ -459,11 +451,15 @@ export class DongleyaUpdater {
         throw new Error('DSH 未接受此次插件更新');
       }
       this.state = app === 'applied' ? 'applied' : 'restart_required';
+      if (app === 'restart-required') this.restartVersion = latest.version;
       this.stopTimer();
       return this.snapshot();
     } catch (error) {
       this.state = 'error';
-      this.errorMessage = error instanceof Error ? error.message : '安装更新失败';
+      // 宿主的原始错误可能含仓库地址、凭据或本机路径，只返回已知诊断。
+      this.errorMessage = error instanceof Error && /\bminimumReleaseAge\b/iu.test(error.message)
+        ? 'pnpm minimumReleaseAge blocked ' + latest.version
+        : '安装更新失败';
       return this.snapshot();
     }
   }
@@ -489,6 +485,14 @@ export class DongleyaUpdater {
 
   private async tick(): Promise<void> {
     if (this.stopped || !this.autoUpdate) return;
+    // 不可升级的来源只定期复核本地能力。手动查询仍可查看 npm 版本。
+    const capability = await this.refreshBundleCapability();
+    if (this.stopped || !this.autoUpdate) return;
+    if (!capability.canSelfUpdate) {
+      this.retryDelayMs = RETRY_BASE_MS;
+      this.schedule(CHECK_INTERVAL_MS);
+      return;
+    }
     const status = await this.check({ autoInstall: true });
     if (status.state === 'error') {
       const next = this.retryDelayMs;

@@ -1,6 +1,6 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "懂了鸭互动创作 · Dongleya for DSH。懂了鸭团队出品，面向青少年的 AI 伙伴。确认后优先云端创作，默认保存为私有草稿。本地制作 HTML5 无需登录懂了鸭。Create interactive lessons, games and picture books in the cloud after confirmation. Private drafts by default. Local HTML5 needs no Dongleya login.",
   "type": "module",
   "main": "lib/index.js",
@@ -74,11 +74,11 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/dsh-agent": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-skill": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-working-directory": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-agent": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-skill": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-working-directory": ">=0.2.1-rc.1 <0.2.2-0 || >=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0",
     "@deepseek-ai/schemastery": "^3.18.5 || ^3.19.0"
   },
   "peerDependenciesMeta": {
@@ -109,6 +109,7 @@
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.18",
     "esbuild": "^0.24.2",
+    "semver": "7.8.6",
     "typescript": "^5.7.3"
   },
   "keywords": [

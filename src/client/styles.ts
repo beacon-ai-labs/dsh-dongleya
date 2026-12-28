@@ -749,6 +749,15 @@ export const cloudStyles = `
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.dly-update-divider {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.dly-update-hint,
+.dly-update-error {
+  margin: 0;
+}
 .dly-update-row {
   justify-content: space-between;
 }

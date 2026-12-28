@@ -1,18 +1,14 @@
 import { useEffect, useState } from 'react';
-import type { TranslatedProps } from './i18n';
+import type { PluginUpdateStatus as UpdateStatus, InstallSource } from '../updater';
+import type { MessageKey, TranslatedProps } from './i18n';
 
-interface UpdateStatus {
-  packageName: string;
-  installedVersion: string;
-  availableVersion?: string;
-  hasUpdate: boolean;
-  canSelfUpdate: boolean;
-  unsupportedReason?: string;
-  autoUpdate: boolean;
-  state:
-    'idle' | 'checking' | 'up_to_date' | 'available' | 'updating' | 'applied' | 'restart_required' | 'error';
-  errorMessage?: string;
-}
+const sources = {
+  npm: ['updateSourceNpm', 'updateNpmHelp'],
+  git: ['updateSourceGit', 'updateGitHelp'],
+  archive: ['updateSourceArchive', 'updateArchiveHelp'],
+  local: ['updateSourceLocal', 'updateLocalHelp'],
+  unknown: ['updateSourceUnknown', 'updateUnknownHelp'],
+} as const satisfies Record<InstallSource, [MessageKey, MessageKey]>;
 
 async function fetchUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | null> {
   const res = await fetch('/api/dongleya/updates', { signal });
@@ -93,6 +89,10 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
     }
   }
 
+  const [sourceLabel, sourceHelp] = sources[status.installSource] ?? sources.unknown;
+  const canUpdate = status.installSource === 'npm' && status.canSelfUpdate;
+  const readOnly = status.unsupportedReason === 'readonly_install';
+  const managedSource = readOnly && sourceLabel === 'updateSourceUnknown';
   const stateBadge = (() => {
     if (busy === 'check' || status.state === 'checking') return t('updateChecking');
     if (busy === 'update' || status.state === 'updating') return t('updateUpdating');
@@ -100,7 +100,11 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
       return t('updateApplied', { version: status.availableVersion });
     }
     if (status.state === 'restart_required' && status.availableVersion) {
-      return t('updateRestartRequired', { version: status.availableVersion });
+      return t('updateRestartRequired', { version: status.restartVersion ?? status.availableVersion });
+    }
+    if (status.state === 'error' || localError) return undefined;
+    if (!canUpdate && status.availableVersion) {
+      return t('updateNpmLatest', { version: status.availableVersion });
     }
     if (status.hasUpdate && status.availableVersion) {
       return t('updateAvailable', { version: status.availableVersion });
@@ -116,25 +120,27 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
       <div className="dly-update-row">
         <div className="dly-update-meta">
           <span className="dly-update-title">{t('updateSectionTitle')}</span>
-          <span className="dly-update-caption">
-            {t('updateCurrentVersion', { version: status.installedVersion })}
+          <span className="dly-update-caption" role="status">
+            {t('updateCurrentVersion', { version: status.installedVersion })} · {t(managedSource ? 'updateSourceManaged' : sourceLabel)}
             {stateBadge ? ` · ${stateBadge}` : ''}
           </span>
         </div>
 
         <div className="dly-update-actions">
-          <label className="dly-update-toggle">
-            <input
-              type="checkbox"
-              checked={status.canSelfUpdate && status.autoUpdate}
-              disabled={busy !== undefined || !status.canSelfUpdate}
-              onChange={(event) => void toggleAuto(event.currentTarget.checked)}
-            />
-            <span title={t('updateAutoHint')}>{t('updateAutoLabel')}</span>
-          </label>
+          {canUpdate && (
+            <label className="dly-update-toggle">
+              <input
+                type="checkbox"
+                checked={status.autoUpdate}
+                disabled={busy !== undefined}
+                onChange={(event) => void toggleAuto(event.currentTarget.checked)}
+              />
+              <span title={t('updateAutoHint')}>{t('updateAutoLabel')}</span>
+            </label>
+          )}
 
           {status.hasUpdate &&
-          status.canSelfUpdate &&
+          canUpdate &&
           status.state !== 'applied' &&
           status.state !== 'restart_required' ? (
             <button
@@ -154,15 +160,13 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
               }
               onClick={() => void runCheck()}
             >
-              {busy === 'check' ? t('updateChecking') : t('updateCheckBtn')}
+              {busy === 'check' ? t('updateChecking') : t(canUpdate ? 'updateCheckBtn' : 'updateCheckNpmBtn')}
             </button>
           )}
         </div>
       </div>
 
-      {!status.canSelfUpdate ? (
-        <p className="dly-update-hint">{t('updateCannotSelf')}</p>
-      ) : null}
+      {!canUpdate && <p className="dly-update-hint">{t(readOnly ? 'updateReadOnly' : sourceHelp)}</p>}
 
       {isError ? (
         <p role="alert" className="dly-update-error">

@@ -49,13 +49,15 @@ Click a cover to try the work in your browser.
 
 ## Installation
 
+**Compatibility** Dongleya supports the DSH 0.2 series from 0.2.1-rc.1, the 0.3 series, and the 0.4 series from `0.4.0-rc.1`. The manifest declares the minimum version in `engines.dsh` and includes that 0.4 release candidate in all five DSH `peerDependencies`.
+
 ### DSH desktop and web
 
 1. Select **Plugins** in the sidebar, then **+ Add plugin**.
 2. Enter `dsh-dongleya` and select **Install**.
-3. Select **Enable now**. If you already closed the dialog, enable Dongleya under **Installed plugins**.
+3. Select **Enable now**. If you already closed the dialog, enable Dongleya under **Plugins → My plugins** (or **Installed** in older versions).
 
-**Cloud creation requires plugin v0.2.0 or later.** Go to **Plugins → Installed → Dongleya** to check your version, check for updates or enable background updates. If DSH installs an earlier release during its waiting period for new packages, you can specify a version already available on npm.
+**Cloud creation requires plugin v0.2.0 or later.** If DSH installs an earlier release during its waiting period for new packages, you can specify a version already available on npm.
 
 <details>
 <summary>View installation screenshots</summary>
@@ -85,7 +87,15 @@ You can also enter the following URL in **Plugins → Discover → Add Index Sou
 https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
 ```
 
-Git installations may be pinned to a commit. Check the original source in DSH for a newer commit. In-plugin upgrades require a supported npm installation. Checking npm for updates leaves the installation source unchanged.
+### Updating the plugin
+
+Open Dongleya settings under **Plugins → My plugins** (or **Installed** in older versions) to check the installed version and source.
+
+- **npm** Select **Check for updates**. If DSH supports in-place updates, select **Update now** or enable **Auto-update**. Restart DSH if prompted and check the version again.
+- **Git** Open the Dongleya entry in the original index under **Plugins → Discover**. A pinned install needs a newer commit from the same repository directory. Select **Update** if available, or check the original repository for a newer commit.
+- **Package archive or local folder** Get the new archive from the original release page or update the local folder. Back up your settings and follow the DSH prompts to reinstall using the absolute path to the archive or folder.
+
+**Check npm version** only looks up the release on npm. Git indexes, archives and local folders can have different versions. Checking leaves the installation source unchanged.
 
 ## Cloud creation
 

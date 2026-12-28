@@ -893,12 +893,12 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
         if (data?.action === 'update') {
           try {
             return jsonResponse(200, await updater.update(request.signal));
-          } catch (error) {
+          } catch {
             const status = await updater.getStatus();
             return jsonResponse(200, {
               ...status,
               state: 'error',
-              errorMessage: status.errorMessage || (error instanceof Error ? error.message : '安装更新失败'),
+              errorMessage: '安装更新失败',
             });
           }
         }

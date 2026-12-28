@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { apply, Config } from '../lib/index.js';
+import { apply, Config, DongleyaUpdater } from '../lib/index.js';
 
 const optionalPermissions = 'creation:write creation:read creation:stop works:read credits:read';
 
@@ -201,7 +201,15 @@ test('updater reports the built version if the installed manifest is missing or 
   }
 });
 
-test('/api/dongleya/updates forwards update failure message instead of returning HTTP 500', async () => {
+function updateRequest() {
+  return new Request('http://127.0.0.1/api/dongleya/updates', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'update' }),
+  });
+}
+
+test('/api/dongleya/updates returns a safe diagnostic without raw installer output', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'dsh-dly-updates-route-'));
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
@@ -231,7 +239,7 @@ test('/api/dongleya/updates forwards update failure message instead of returning
         ];
       },
       async updateBundle() {
-        throw new Error('pnpm minimumReleaseAge blocked 9.9.9');
+        throw new Error('pnpm minimumReleaseAge blocked 9.9.9 https://example.org/?key=private-project');
       },
     };
 
@@ -245,24 +253,29 @@ test('/api/dongleya/updates forwards update failure message instead of returning
     const updatesHandler = mock.registeredFetchHandlers.find((h) => h.path === '/api/dongleya/updates');
     assert.ok(updatesHandler);
 
-    const res = await updatesHandler.fetch(
-      new Request('http://127.0.0.1/api/dongleya/updates', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'update' }),
-      }),
-    );
-
+    const res = await updatesHandler.fetch(updateRequest());
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.state, 'error');
     assert.equal(body.hasUpdate, true);
     assert.equal(body.availableVersion, '9.9.9');
     assert.equal(body.errorMessage, 'pnpm minimumReleaseAge blocked 9.9.9');
+    assert.doesNotMatch(JSON.stringify(body), /private-project/);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('the update route also suppresses raw errors when the updater rejects unexpectedly', async (t) => {
+  const mock = createMockCtx('.');
+  t.mock.method(DongleyaUpdater.prototype, 'update', async () => { throw new Error('/private-project/repo'); });
+  apply(mock.ctx, { site: { get: () => 'production' }, registerSkill: false });
+  const handler = mock.registeredFetchHandlers.find(h => h.path === '/api/dongleya/updates');
+  const result = await handler.fetch(updateRequest());
+  const body = await result.json();
+  assert.equal(body.state, 'error');
+  assert.equal(body.errorMessage, '安装更新失败');
 });
 
 test('owner routes handle DSH bridge origins, reject cross-site and never expose arbitrary remote calls', async () => {

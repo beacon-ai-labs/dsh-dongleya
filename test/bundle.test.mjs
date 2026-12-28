@@ -238,3 +238,89 @@ test('dock ignores late results across account changes and keeps a single pollin
   assert.deepEqual(published.at(-1), ['fourth']);
   assert.equal(timers.size, 1);
 });
+
+test('the packaged settings distinguish npm release checks from in-place updates in both languages', async () => {
+  let plugin, settings, status;
+  const actions = [];
+  const react = {
+    useCallback: fn => fn, useEffect() {}, useId: () => 'id',
+    useSyncExternalStore: () => ({ status: 'loading' }),
+    useState: initial => [initial === null ? status : initial, () => {}],
+  };
+  const jsx = (type, props) => typeof type === 'function' ? type(props) : { ...props, type };
+  const window = { __ModuleLoader__: { load({ factory }) {
+    plugin = factory(name => name === 'react' ? react : { jsx, jsxs: jsx });
+  } } };
+  runInNewContext(readFileSync('lib/client.js', 'utf8'), {
+    URL, window,
+    async fetch(url, options) {
+      actions.push([url, JSON.parse(options.body).action]);
+      return Response.json(status);
+    },
+  });
+  plugin.apply({
+    locale: { bind: () => key => key }, configForms: { get: () => ({}) }, effect() {}, inject() {},
+    slots: {
+      inject(_, fn) { fn(); },
+      register(item, render) { if (item.name === 'plugins.bundle.config') settings = render; },
+    },
+  });
+  for (const lang of ['zh', 'en']) {
+    const { messages } = JSON.parse(readFileSync('locale/' + lang + '.json', 'utf8'));
+    const t = (key, params) => messages[key].replace(/\{version\}/g, () => params.version);
+    for (const [source, label, hint, state = 'available', reason] of [
+      ['git', 'updateSourceGit', 'updateGitHelp'],
+      ['archive', 'updateSourceArchive', 'updateArchiveHelp'],
+      ['local', 'updateSourceLocal', 'updateLocalHelp'],
+      ['unknown', 'updateSourceUnknown', 'updateUnknownHelp'],
+      ['npm', 'updateSourceNpm', 'updateReadOnly', 'available', 'readonly_install'],
+      ['unknown', 'updateSourceManaged', 'updateReadOnly', 'available', 'readonly_install'],
+      ['npm', 'updateSourceNpm', 'updateNpmHelp', 'available', 'update_unavailable'],
+      [undefined, 'updateSourceUnknown', 'updateUnknownHelp'],
+      ['git', 'updateSourceGit', 'updateGitHelp', 'up_to_date'],
+      ['git', 'updateSourceGit', 'updateGitHelp', 'error'],
+      ['npm', 'updateSourceNpm', '', 'up_to_date'],
+      ['npm', 'updateSourceNpm', '', 'restart_required'],
+      ['npm', 'updateSourceNpm', ''],
+    ]) {
+      const writable = !hint;
+      status = {
+        installSource: source, installedVersion: '0.2.3', availableVersion: '0.2.4',
+        state, hasUpdate: state !== 'up_to_date', canSelfUpdate: writable || source === undefined,
+        autoUpdate: true, unsupportedReason: reason,
+        restartVersion: state === 'restart_required' ? '0.2.5' : undefined,
+      };
+      const elements = [];
+      function visit(node) {
+        if (Array.isArray(node)) return node.map(visit).join('');
+        if (typeof node === 'string') return node;
+        if (!node?.type) return '';
+        elements.push(node);
+        return visit(node.children);
+      }
+      const copy = visit(settings({ t }));
+      assert.ok(copy.includes(messages[label]));
+      if (hint) assert.ok(copy.includes(messages[hint]));
+      if (state === 'error') {
+        assert.ok(copy.includes(messages.updateFailed));
+        assert.ok(!copy.includes('0.2.4'));
+      } else if (state === 'restart_required') {
+        assert.ok(copy.includes(t('updateRestartRequired', { version: '0.2.5' })));
+      } else if (writable && state === 'up_to_date') {
+        assert.ok(copy.includes(messages.updateUpToDate));
+      } else {
+        assert.ok(copy.includes(t(writable ? 'updateAvailable' : 'updateNpmLatest', { version: '0.2.4' })));
+      }
+      assert.equal(elements.some(node => node.type === 'input'), writable);
+      const buttons = elements.filter(node => node.type === 'button');
+      assert.equal(buttons.length, 1);
+      const install = writable && state === 'available';
+      assert.equal(buttons[0].children, messages[install ? 'updateNowBtn' : writable ? 'updateCheckBtn' : 'updateCheckNpmBtn']);
+      assert.equal(buttons[0].disabled, state === 'restart_required');
+      if (!buttons[0].disabled) {
+        await buttons[0].onClick();
+        assert.deepEqual(actions.pop(), ['/api/dongleya/updates', install ? 'update' : 'check']);
+      }
+    }
+  }
+});
