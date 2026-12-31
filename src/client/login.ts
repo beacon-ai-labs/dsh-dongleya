@@ -29,6 +29,7 @@ export class LoginRequestError extends Error {
 
 // Forget visible private results as soon as a local account or site changes.
 export const accountChanged = 'dongleya:account-changed';
+export const loginCancelled = 'dongleya:login-cancelled';
 export function clearVisibleResults() {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(accountChanged));
 }
@@ -59,6 +60,8 @@ export async function requestLogin(
   if (!response.ok || !result) {
     throw new LoginRequestError(result?.code, result?.error, result?.base_url);
   }
+  if (action === 'cancel' && result.status === 'cancelled' && typeof window !== 'undefined')
+    window.dispatchEvent(new Event(loginCancelled));
   if (action === 'logout' || (result.status === 'signed_in' &&
       (action === 'start' || (action === 'check' && (extra.attempt_id || site)))))
     clearVisibleResults();

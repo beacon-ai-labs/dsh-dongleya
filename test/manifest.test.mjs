@@ -117,6 +117,33 @@ test('search metadata identifies the author, local sign-in boundary and optional
   assert.equal(readFileSync('README.md', 'utf8'), readFileSync('README.zh.md', 'utf8'));
 });
 
+test('both READMEs introduce guest play and show the Plaza screenshot listed by DSH', () => {
+  const screenshots = JSON.parse(readFileSync(path.join(root, 'screenshots.json'), 'utf8'));
+  const images = { zh: 'assets/screenshot-plaza.png', en: 'assets/screenshot-plaza-en.png' };
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const [plugin] = JSON.parse(readFileSync(path.join(root, 'index.json'), 'utf8')).plugins;
+  for (const lang of ['zh', 'en']) {
+    const readme = readFileSync(path.join(root, 'README.' + lang + '.md'), 'utf8');
+    const intro = readme.split('\n## ')[0];
+    for (const copy of [intro, pkg.description, pkg.dsh.catalog.summary[lang], plugin.description[lang]]) {
+      assert.match(copy, lang === 'zh' ? /免登录.*广场.*直接玩/ : /Plaza.*without signing in.*play/i);
+    }
+    assert.ok(screenshots.includes(images[lang]));
+    const url = 'https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/' + images[lang];
+    assert.ok(readme.includes('](' + url + ')'));
+    assert.ok(existsSync(path.join(root, images[lang])));
+    if (lang === 'zh') assert.equal(readFileSync(path.join(root, 'README.md'), 'utf8'), readme);
+    const detail = readFileSync('docs/DETAIL.' + lang + '.md', 'utf8');
+    const locale = JSON.parse(readFileSync('locale/' + lang + '.json', 'utf8'));
+    for (const text of [readme, detail]) {
+      assert.ok(text.includes(locale.messages.plazaCategories));
+      assert.ok(text.includes(locale.messages.plazaPlay));
+      assert.doesNotMatch(text, /做个?同款|\bremix\b/i);
+    }
+    assert.ok(!Object.keys(locale.messages).some(key => /^plaza(Remix|Copy|Prompt|Preserved|NavigationFailed|Copied|Manual)$/.test(key)));
+  }
+});
+
 test('teaching keywords and phone-first checks ship together', () => {
   const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(new Set(pkg.keywords).size, pkg.keywords.length);

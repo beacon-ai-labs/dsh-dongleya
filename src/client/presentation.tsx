@@ -4,8 +4,14 @@ import { cover, page, type View } from '../cloud';
 import type { Translate } from './i18n';
 
 declare const __DONGLEYA_ICON__: string;
+const icon = __DONGLEYA_ICON__;
+
+export function SidebarMark() {
+  return <img width={18} height={18} src={icon} alt="" />;
+}
+
 export function Mark() {
-  return <img className="dly-mark" width="24" height="24" src={__DONGLEYA_ICON__} alt="" />;
+  return <img className="dly-mark" width="24" height="24" src={icon} alt="" />;
 }
 const paths = {
   edit: 'M13 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-7M10 11l8-8a2.12 2.12 0 0 1 3 3l-8 8-4 1z',

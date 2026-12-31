@@ -1,6 +1,8 @@
 import { cloudTools, ownerData } from './cloudTools';
 import { Creation } from './creation';
-import { page, type Fields } from './cloud';
+import { page, parameters, type Fields } from './cloud';
+import { Plaza } from './plaza';
+import { CloudError } from './mcp';
 import { scopes as optionalScopes, rpcScopes, parseScopes, requestedScopes, type Scope } from './scopes';
 import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -183,12 +185,14 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
   const allApis = [...new Set([apis.production, apis.configured])];
   const services = new Map(allApis.map(api => [api, new Creation(api, () => api === currentApi())]));
   const cloud = () => services.get(currentApi())!;
+  const plazas = new Map(allApis.map(api => [api, new Plaza(api.baseUrl, pkgMeta.version)]));
   let selected = currentApi();
   const siteMonitor = setInterval(() => {
     const next = currentApi();
     if (next === selected) return;
     const previous=selected;
     selected=next;
+    plazas.get(previous)?.reset();
     services.get(previous)?.reset();
     void previous.auth.cancel().catch(()=>{});
   }, 500);
@@ -196,7 +200,7 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
   ctx.effect(()=>()=>clearInterval(siteMonitor),'dongleya: site');
   for (const [api, service] of services) {
     void api.auth.drain().catch(() => {});
-    ctx.effect(() => () => { service.dispose(); api.auth.dispose(); }, 'dongleya: cloud');
+    ctx.effect(() => () => { plazas.get(api)?.reset(); service.dispose(); api.auth.dispose(); }, 'dongleya: cloud');
   }
   cloudTools(ctx, cloud);
   const apiForSite = (siteUrl: unknown) =>
@@ -247,18 +251,31 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
     };
   };
 
-  const checkLoginStatus = async (api: DongleyaApi, signal?: AbortSignal, attempt?:string) => {
+  const checkLoginStatus = async (
+    api: DongleyaApi, signal?: AbortSignal,
+    { attempt, overview }: { attempt?: string; overview?: boolean } = {},
+  ) => {
     try {
       if (!api.usesFixedToken && !(await api.auth.waitForBrowserAuthorization(3500, signal, attempt))) {
         return { status: 'waiting', base_url: api.baseUrl };
       }
       const before = await api.snapshot();
-      const info = await api.whoami(signal);
-      if ((await api.snapshot()).id !== before.id) throw new LoginAttemptError('connection_changed');
+      // 固定令牌仅向账号概览提供本地随机连接标识，登录和续授权接口保持原语义。
+      const connection = before.fixed && !overview ? undefined : before.id;
+      const info = await api.whoami(signal).catch(error => {
+        if (before.fixed && error instanceof DongleyaApiError && error.status === 403) return undefined;
+        throw error;
+      });
+      const tools = info ? [] : await services.get(api)!.mcp.list(before, signal, true);
+      if ((await api.snapshot()).id !== before.id || (overview && api !== currentApi()))
+        throw new LoginAttemptError('connection_changed');
+      if (!info) {
+        return { status: 'signed_in', fixed: true, connection, base_url: api.baseUrl,
+          scopes: [...new Set(tools.map(name => rpcScopes[name]))] };
+      }
       return {
         status: 'signed_in',
-        connection: before.fixed ? undefined : before.id,
-        fixed:api.usesFixedToken, scopes:parseScopes(info.scope), warning:await api.auth.warning(),
+        connection, fixed: before.fixed, scopes: parseScopes(info.scope), warning: await api.auth.warning(),
         base_url: api.baseUrl,
         account: info.user.displayId ? `${info.user.nickname} (${info.user.displayId})` : info.user.nickname,
       };
@@ -266,10 +283,6 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
       if (!api.usesFixedToken && error instanceof DongleyaApiError && error.status === 403 &&
           (await api.auth.readStored())?.device)
         throw new LoginAttemptError('deviceUnavailable');
-      if (api.usesFixedToken && error instanceof DongleyaApiError && error.status === 403) {
-        const tools = await services.get(api)!.mcp.list(await api.snapshot(),signal,true);
-        return {status:'signed_in', fixed:true, scopes:[...new Set(tools.map(name=>rpcScopes[name]))], base_url:api.baseUrl};
-      }
       if (error instanceof LoginRequired) {
         return { status: 'login_required', base_url: api.baseUrl };
       }
@@ -793,6 +806,16 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
 
   // ---- DSH 客户端 UI 内部接口（受 DSH connection 所有者校验保护） ----
   ctx.inject(['connection'], (connectionCtx: any) => {
+    for (const resource of ['items', 'channels'] as const) {
+      connectionCtx.connection.fetch.register({
+        path: '/api/dongleya/plaza/' + resource, methods: ['GET'], requestBody: 'buffered',
+        async fetch(request: Request) {
+          const api = currentApi();
+          const response = await plazas.get(api)!.handle(resource, request);
+          return currentApi() === api ? response : jsonResponse(409, { code: 'site_changed' });
+        },
+      });
+    }
     connectionCtx.connection.fetch.register({
       path: '/api/dongleya/site-options',
       methods: ['GET'],
@@ -830,13 +853,26 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
             if (path === 'creation/act') return jsonResponse(200,await service.act(data));
             if (path === 'works' || (path === 'account' && data.action === 'credits')) {
               const args:Fields = path === 'works' ? {query:data.query,limit:data.limit,cursor:data.cursor} : {};
+              // 广场没有对话卡片，按站点和账号绑定只读查询，不创建任务卡或修改会话记录。
+              if (path === 'works' && data.surface === 'plaza') {
+                const connection = await api.snapshot();
+                if (api !== currentApi() || data.site !== api.baseUrl || data.connection !== connection.id ||
+                    (data.fixed === true) !== connection.fixed)
+                  return jsonResponse(409, { code: 'connection_changed' });
+                if (connection.scopesKnown && !connection.scopes.includes('works:read'))
+                  return jsonResponse(403, { code: 'scope_required' });
+                const result = await service.mcp.call(connection, 'list_works', parameters('list_works', args), request.signal);
+                if ((await api.snapshot()).id !== connection.id || currentApi() !== api)
+                  return jsonResponse(409, { code: 'connection_changed' });
+                return jsonResponse(200, { works: result.works, next_cursor: result.next_cursor });
+              }
               if (path === 'works') await service.view(data);
               const result = await service.execute(path === 'works' ? 'list_works' : 'get_account',
                 args, String(data.session ?? ''),'',request.signal);
               return jsonResponse(200,result);
             }
             if (path === 'account') {
-              if (data.action === 'overview') return jsonResponse(200,await checkLoginStatus(api,request.signal));
+              if (data.action === 'overview') return jsonResponse(200, await checkLoginStatus(api, request.signal, { overview: true }));
               if (data.action === 'refreshCapabilities') {
                 const tools = await service.mcp.list(await api.snapshot(),request.signal,true);
                 return jsonResponse(200,{tools});
@@ -863,9 +899,17 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
               return jsonResponse(200, data.ref
                 ? await service.authorize(data, upgrade => startLoginChallenge(api, request.signal, { ...options, ...upgrade }))
                 : await startLoginChallenge(api, request.signal, options));
-            } else if (data.action === 'check') return jsonResponse(200,await checkLoginStatus(api,request.signal,attempt));
+            } else if (data.action === 'check') return jsonResponse(200, await checkLoginStatus(api, request.signal, { attempt }));
             return jsonResponse(400,{code:'invalid_action'});
           } catch (error) {
+            if (path === 'works' && data.surface === 'plaza') {
+              if (error instanceof CloudError && error.code === 'CONNECTION_CHANGED')
+                return jsonResponse(409, { code: 'connection_changed' });
+              if (error instanceof LoginRequired || (error instanceof CloudError && error.httpStatus === 403))
+                return jsonResponse(403, { code: 'scope_required' });
+              if (error instanceof CloudError && error.httpStatus === 429)
+                return jsonResponse(429, { code: 'rate_limited' });
+            }
             if (error instanceof FixedTokenRejected || error instanceof LoginAttemptError) {
               return jsonResponse(error instanceof FixedTokenRejected ? 401 : 409,{ code:error.code,error:error.message,base_url:api.baseUrl });
             }

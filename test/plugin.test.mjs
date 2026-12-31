@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -114,7 +115,7 @@ test('lib/index.js registers all 14 tools, dly-html skill, and runs audit + logi
     assert.equal(mock.registeredSkills[0].name, 'dly-html');
     assert.deepEqual(
       mock.registeredFetchHandlers.map((h) => h.path).sort(),
-      ['account', 'creation/act', 'creation/view', 'login', 'site-options', 'updates', 'works'].map(
+      ['account', 'creation/act', 'creation/view', 'login', 'plaza/channels', 'plaza/items', 'site-options', 'updates', 'works'].map(
         (path) => '/api/dongleya/' + path,
       ),
     );
@@ -277,6 +278,98 @@ test('the update route also suppresses raw errors when the updater rejects unexp
   assert.equal(body.state, 'error');
   assert.equal(body.errorMessage, '安装更新失败');
 });
+
+test('广场可独立查询本人的云端作品，拒绝跨站、错账号、缺权限和过期结果', async t => {
+  const { credentials, stored, site } = await import('./cloud-fixtures.mjs');
+  const { ctx, registeredFetchHandlers } = createMockCtx('.');
+  const auth = { ...stored(), connectionId: 'active', optionalScopes: ['works:read'] };
+  ctx.credentials = credentials({ authorization: auth });
+  let selected = 'configured';
+  apply(ctx, { site: { get: () => selected }, baseUrl: site, token: '', registerSkill: false });
+  const handler = registeredFetchHandlers.find(h => h.path.endsWith('/works'));
+  const read = (overrides = {}, origin = 'http://localhost') => handler.fetch(new Request('http://dsh.internal' + handler.path, {
+    method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', origin },
+    body: JSON.stringify({ surface: 'plaza', site, connection: auth.connectionId, limit: 18, ...overrides }),
+  }));
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, site + '/api/mcp/agent/creation-tasks');
+    const { id, params } = JSON.parse(init.body);
+    assert.deepEqual(params, { name: 'list_works', arguments: { limit: 18 } });
+    if (++calls === 2) selected = 'production';
+    const work = { id: 'demo', title: 'Example', type: 'html', published: false,
+      url: site + '/creations/demo/view', available_actions: ['preview'], extra: 'hidden' };
+    return Response.json({ id, jsonrpc: '2.0', result: { content: [
+      { type: 'text', text: JSON.stringify({ works: [work], next_cursor: '2' }) },
+    ] } });
+  });
+  assert.equal((await read({}, 'https://other.invalid')).status, 400);
+  assert.equal((await read({ connection: 'other' })).status, 409);
+  assert.equal((await read({ site: 'https://other.invalid' })).status, 403);
+  assert.notEqual((await read({ surface: undefined })).status, 200);
+  auth.optionalScopes = [];
+  assert.equal((await read()).status, 403);
+  assert.equal(calls, 0);
+  auth.optionalScopes = ['works:read'];
+  const res = await read();
+  assert.equal(res.status, 200);
+  const result = await res.json();
+  assert.equal(result.next_cursor, '2');
+  assert.equal(result.works[0].url, site + '/creations/demo/view');
+  assert.equal(result.works[0].extra, undefined);
+  assert.equal(result.task_ref, undefined);
+  assert.equal((await read()).status, 409);
+  assert.equal(calls, 2);
+});
+
+for (const fallback of [false, true]) {
+  test('固定令牌查询绑定账号快照，切换时拒绝旧页和重试 ' + (fallback ? 'tools/list' : 'whoami'), async t => {
+    const { site } = await import('./cloud-fixtures.mjs');
+    const { ctx, registeredFetchHandlers } = createMockCtx('.');
+    const config = { site: { get: () => 'configured' }, baseUrl: site, token: randomUUID(), registerSkill: false };
+    apply(ctx, config);
+    const post = (path, body) => {
+      const handler = registeredFetchHandlers.find(h => h.path.endsWith('/' + path));
+      return handler.fetch(new Request('http://localhost' + handler.path, {
+        method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', origin: 'http://localhost' },
+        body: JSON.stringify(body),
+      }));
+    };
+    let reads = 0, rotateOnRetry = false;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url.endsWith('/whoami')) return fallback ? Response.json({}, { status: 403 }) :
+        Response.json({ success: true, data: { user: { nickname: 'Example' }, scope: 'works:read' } });
+      const { id, method } = JSON.parse(init.body);
+      if (method === 'tools/list') return Response.json({ id, jsonrpc: '2.0', result: { tools: [{ name: 'list_works' }] } });
+      reads++;
+      if (rotateOnRetry) {
+        config.token = randomUUID();
+        return Response.json({ id, jsonrpc: '2.0', error: { data: { code: 'RATE_LIMIT_EXCEEDED', retry_after_sec: 0 } } }, { status: 429 });
+      }
+      return Response.json({ id, jsonrpc: '2.0', result: { content: [
+        { type: 'text', text: JSON.stringify({ works: [], next_cursor: '18' }) },
+      ] } });
+    });
+    const overview = async () => (await post('account', { action: 'overview' })).json();
+    const first = await overview();
+    assert.equal(first.fixed, true);
+    assert.ok(first.connection && first.connection !== config.token);
+    assert.equal((await (await post('login', { action: 'check' })).json()).connection, undefined);
+    const page = (connection, cursor) => post('works', { site, surface: 'plaza', fixed: true, connection, cursor });
+    assert.equal((await page(undefined)).status, 409);
+    assert.equal((await page(first.connection)).status, 200);
+    config.token = randomUUID();
+    assert.equal((await page(first.connection, '18')).status, 409);
+    assert.equal(reads, 1);
+    const second = await overview();
+    assert.notEqual(second.connection, first.connection);
+    rotateOnRetry = true;
+    const retry = await page(second.connection);
+    assert.equal(retry.status, 409);
+    assert.equal((await retry.json()).code, 'connection_changed');
+    assert.equal(reads, 2);
+  });
+}
 
 test('owner routes handle DSH bridge origins, reject cross-site and never expose arbitrary remote calls', async () => {
   const mock = createMockCtx('.');

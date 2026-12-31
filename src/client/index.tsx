@@ -1,5 +1,7 @@
 import { Glyph, Mark } from './presentation';
 import { cloudStyles } from './styles';
+import { registerPlaza } from './plaza';
+import { plazaStyles } from './plazaStyles';
 import { auditKey, DraftSettings, registerCloud } from './creation';
 import { auditOffer } from './display';
 import { page } from '../cloud';
@@ -394,7 +396,7 @@ function ensureStyles(): () => void {
   if (document.getElementById(id)) return () => {};
   const style = document.createElement('style');
   style.id = id;
-  style.textContent = cloudStyles;
+  style.textContent = cloudStyles + plazaStyles;
   document.head.appendChild(style);
   return () => style.remove();
 }
@@ -403,6 +405,7 @@ export function apply(ctx: any): void {
   const t: Translate = ctx.locale.bind(localeNamespace);
   registerCloud(ctx, t);
   const settings: SettingsForm = ctx.configForms.get('dongleya');
+  registerPlaza(ctx, t, settings);
 
   ctx.effect(() => ctx.locale.register(localeNamespace, dictionaries), 'dongleya: dictionaries');
   ctx.effect(() => ensureStyles(), 'dongleya: styles');

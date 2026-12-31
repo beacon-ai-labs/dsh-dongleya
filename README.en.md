@@ -2,23 +2,33 @@
 
 [中文](README.zh.md) | English
 
-**Turn curiosity and ideas into interactive experiences you can explore hands-on.**
+**Browse Dongleya Plaza without signing in. Click a cover to play right in your browser.**
 
-[AhaDuck (Dongleya)](https://dongleya.qq.com) is an AI companion for young learners. This is the official AhaDuck plugin for **DeepSeek Harness (DSH)**.
+Open **Dongleya** in the **DeepSeek Harness (DSH)** sidebar to try a game, run a science experiment or read an interactive picture book. Curious about how a lever works? Search for `杠杆原理` (the lever principle) and drag the weights to balance the beam.
 
-Describe your ideas in everyday language and create interactive courseware, simulations, science experiments, 3D demos, educational games and interactive picture books. Explore new concepts, create together as a family or bring a lesson to life.
-
-Connect your Dongleya account and confirm your request to start creating in the cloud. Your creations are saved as private drafts by default. You decide whether to publish them. You can also create editable HTML5 projects locally without signing in to Dongleya.
+[AhaDuck (Dongleya)](https://dongleya.qq.com) is an AI companion for young learners. With this official plugin from the Dongleya team, you can also describe an idea in your own words to create an interactive lesson, simulation or 3D demo.
 
 [Installation](#installation) · [Quick start](#quick-start) · [Featured creations](#featured-creations) · [Cloud creation](#cloud-creation) · [Tools](#tools)
 
 ## Quick start
 
+### Find something to play
+
+1. In DSH versions with sidebar panels, select **Dongleya** to open **Discover**. You don’t need a Dongleya account.
+2. Browse **Recommended** or **Latest**, search by keyword, or pick a category such as **Picture books**, **Mathematics** or **Experiments**. Open **All categories** to find **Featured collections** such as **Poetry Scroll** and **Career Park**.
+3. Click a cover, a title or **Play on Dongleya** to open the work in your browser. Switch back to DSH to continue where you left off. Choose **View all** to clear the category filter.
+
+![Dongleya Plaza with category shortcuts, public works and a Play on Dongleya button on each card](https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/assets/screenshot-plaza-en.png)
+
+Public browsing sends no Dongleya account credentials. Outbound links identify the plugin as the source. **My cloud works** requires a connected account with permission to read your works. You can switch back to **Discover** at any time.
+
+### Create your own work
+
 In DSH, tell AhaDuck what you want to create, who it is for and how you want people to interact with it. Replace `[topic]` with a question you want to explore.
 
 > Use Dongleya to create an interactive science activity about [topic] for third graders. Let children make a prediction, experiment and discover whether their prediction was right.
 
-When you explicitly ask Dongleya to create something new, the plugin prioritizes cloud creation.
+When you ask Dongleya to create a new work, the plugin offers cloud creation first. Cloud creation requires a connected account and your confirmation. Your work is saved as a private draft by default. You decide whether to publish it. You can also build editable HTML5 projects locally without signing in to Dongleya.
 
 1. **Describe your idea.** Share the topic, audience and interactions, or let Dongleya choose a suitable format.
 2. **Confirm your request.** The first time you use cloud creation, connect your account and grant access. Review the brief and credit notice on the card, then select **Confirm and create**.
