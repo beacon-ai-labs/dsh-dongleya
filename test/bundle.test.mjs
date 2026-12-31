@@ -254,7 +254,7 @@ test('the packaged settings distinguish npm release checks from in-place updates
   runInNewContext(readFileSync('lib/client.js', 'utf8'), {
     URL, window,
     async fetch(url, options) {
-      actions.push([url, JSON.parse(options.body).action]);
+      actions.push([url, JSON.parse(options.body)]);
       return Response.json(status);
     },
   });
@@ -279,6 +279,9 @@ test('the packaged settings distinguish npm release checks from in-place updates
       [undefined, 'updateSourceUnknown', 'updateUnknownHelp'],
       ['git', 'updateSourceGit', 'updateGitHelp', 'up_to_date'],
       ['git', 'updateSourceGit', 'updateGitHelp', 'error'],
+      ['git', 'updateSourceGit', '', 'up_to_date'],
+      ['git', 'updateSourceGit', '', 'restart_required'],
+      ['git', 'updateSourceGit', ''],
       ['npm', 'updateSourceNpm', '', 'up_to_date'],
       ['npm', 'updateSourceNpm', '', 'restart_required'],
       ['npm', 'updateSourceNpm', ''],
@@ -311,16 +314,98 @@ test('the packaged settings distinguish npm release checks from in-place updates
       } else {
         assert.ok(copy.includes(t(writable ? 'updateAvailable' : 'updateNpmLatest', { version: '0.2.4' })));
       }
-      assert.equal(elements.some(node => node.type === 'input'), writable);
+      assert.equal(elements.some(node => node.type === 'input'), writable && source === 'npm');
       const buttons = elements.filter(node => node.type === 'button');
       assert.equal(buttons.length, 1);
       const install = writable && state === 'available';
+      assert.equal(copy.includes(messages.updateGitReturnHint), install && source === 'git');
       assert.equal(buttons[0].children, messages[install ? 'updateNowBtn' : writable ? 'updateCheckBtn' : 'updateCheckNpmBtn']);
       assert.equal(buttons[0].disabled, state === 'restart_required');
       if (!buttons[0].disabled) {
         await buttons[0].onClick();
-        assert.deepEqual(actions.pop(), ['/api/dongleya/updates', install ? 'update' : 'check']);
+        assert.deepEqual(actions.pop(), ['/api/dongleya/updates', {
+          action: install ? 'update' : 'check',
+          ...(install && source === 'git' ? { gitVersion: '0.2.4' } : {}),
+        }]);
       }
+    }
+  }
+});
+
+async function updatePanel(t, initial, language = 'zh') {
+  const { createRequire } = await import('node:module');
+  const { act, create } = await import('react-test-renderer');
+  const window = new EventTarget();
+  const timers = new Map();
+  let plugin, settings, view, current = initial;
+  const calls = [];
+  const messages = JSON.parse(readFileSync('locale/' + language + '.json', 'utf8')).messages;
+  window.__ModuleLoader__ = { load({ factory }) { plugin = factory(createRequire(import.meta.url)); } };
+  runInNewContext(readFileSync('lib/client.js', 'utf8'), {
+    window, URL, AbortController, AbortSignal,
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    async fetch(url, options) {
+      if (url !== '/api/dongleya/updates') return Response.json({});
+      calls.push(options?.method ?? 'GET');
+      if (!current) throw new Error('offline');
+      return Response.json(current);
+    },
+  });
+  const snapshot = { status: 'loading' };
+  plugin.apply({
+    locale: { bind: () => key => key }, configForms: { get: () => ({
+      subscribe: () => () => {}, getSnapshot: () => snapshot,
+    }) }, effect() {}, inject() {},
+    slots: {
+      inject(name, fn) { if (name === 'plugins.bundle.config') fn(); },
+      register(item, render) { if (item.name === 'plugins.bundle.config') settings = render; },
+    },
+  });
+  await act(async () => { view = create(settings({ t: key => messages[key] })); });
+  t.after(() => act(() => view.unmount()));
+  return {
+    calls, timers, messages,
+    button: () => view.root.findByType('button').props,
+    toggle: () => view.root.findByType('input').props,
+    text: () => JSON.stringify(view.toJSON()),
+    focus: next => act(async () => { current = next; window.dispatchEvent(new Event('focus')); }),
+    async tick(next) {
+      current = next;
+      assert.equal(timers.size, 1);
+      const fn = timers.keys().next().value;
+      timers.delete(fn);
+      await act(async () => { await fn(); });
+    },
+  };
+}
+
+test('an update in another tab disables actions, recovers on completion and stops polling', async t => {
+  const status = { installSource: 'npm', canSelfUpdate: true, state: 'checking' };
+  const ui = await updatePanel(t, status);
+  assert.equal(ui.button().disabled, true);
+  assert.equal(ui.toggle().disabled, true);
+  await ui.tick({ ...status, state: 'updating', hasUpdate: true });
+  assert.equal(ui.button().disabled, true);
+  await ui.tick({ ...status, state: 'up_to_date' });
+  assert.equal(ui.button().disabled, false);
+  assert.equal(ui.toggle().disabled, false);
+  assert.equal(ui.timers.size, 0);
+  await ui.focus(status);
+  assert.equal(ui.button().disabled, true);
+  await ui.tick(null);
+  assert.equal(ui.button().disabled, false);
+  assert.equal(ui.timers.size, 0);
+  assert.deepEqual(ui.calls, Array(5).fill('GET'));
+});
+
+test('update failures offer localized recovery steps without rendering the raw message', async t => {
+  for (const lang of ['zh', 'en']) {
+    for (const [errorCode, key] of [['timeout', 'updateTimeout'], ['recheck', 'updateRecheck'], ['install', 'updateInstallFailed']]) {
+      const ui = await updatePanel(t, { installSource: 'git', canSelfUpdate: true, state: 'error', errorCode, errorMessage: 'private diagnostic' }, lang);
+      assert.ok(ui.messages[key] && ui.text().includes(ui.messages[key]), key);
+      assert.ok(!ui.text().includes('private diagnostic'));
+      assert.equal(ui.button().disabled, false);
     }
   }
 });

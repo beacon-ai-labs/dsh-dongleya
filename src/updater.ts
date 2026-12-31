@@ -24,7 +24,7 @@ export interface DshPluginManager {
   updateBundle?(
     name: string,
     version: string,
-    options?: { registry?: string; saveExact?: boolean },
+    options?: { registry?: string; saveExact?: boolean; spec?: string },
   ): Promise<{ result?: BundleUpdateResult } | BundleUpdateResult>;
   installBundle?(
     spec: string,
@@ -43,6 +43,7 @@ export interface NpmReleaseInfo {
   registry: string;
   integrity?: string;
   tarball?: string;
+  gitHead?: string;
 }
 
 export type UpdateLifecycleState =
@@ -71,6 +72,7 @@ export interface PluginUpdateStatus {
   registry?: string;
   lastCheckedAt?: number;
   errorMessage?: string;
+  errorCode?: 'timeout' | 'recheck' | 'install';
 }
 
 const DEFAULT_REGISTRIES = [
@@ -78,6 +80,13 @@ const DEFAULT_REGISTRIES = [
   'https://registry.npmmirror.com/',
 ] as const;
 
+const GIT_URL = 'git+https://github.com/beacon-ai-labs/dsh-dongleya.git';
+// 宿主按原始大小写比较仓库路径。只允许官方 GitHub 简写或 HTTPS 固定提交，SSH 保留原安装方式。
+const OFFICIAL_PIN = /^(?:dsh-dongleya@)?(?:github:|(?:git\+)?https:\/\/github\.com\/)(beacon-ai-labs\/dsh-dongleya)(?:\.git)?#([a-f0-9]{40})$/i;
+
+class RecheckRequired extends Error {}
+
+const STABLE_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const INITIAL_DELAY_MS = 8 * 1000;
@@ -144,6 +153,7 @@ export async function fetchLatestNpmRelease(
       const mergedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const res = await fetchImpl(url.href, {
         cache: 'no-store',
+        ...(base === DEFAULT_REGISTRIES[0] ? { redirect: 'error' } : {}),
         headers: { accept: 'application/json' },
         signal: mergedSignal,
       });
@@ -154,6 +164,8 @@ export async function fetchLatestNpmRelease(
       const data = await res.json() as {
         name?: string;
         version?: string;
+        gitHead?: unknown;
+        repository?: { type?: string; url?: string; directory?: unknown };
         dist?: { integrity?: string; tarball?: string };
       };
       if (data?.name !== packageName || typeof data.version !== 'string' || !parseSemver(data.version)) {
@@ -164,6 +176,10 @@ export async function fetchLatestNpmRelease(
         name: data.name,
         version: data.version,
         registry: base,
+        ...(base === DEFAULT_REGISTRIES[0] && data.repository?.type === 'git' && data.repository.url === GIT_URL
+          && (data.repository.directory === undefined || data.repository.directory === '')
+          && typeof data.gitHead === 'string' && /^[a-f0-9]{40}$/u.test(data.gitHead)
+          ? { gitHead: data.gitHead } : {}),
         integrity: typeof data.dist?.integrity === 'string' ? data.dist.integrity : undefined,
         tarball: typeof data.dist?.tarball === 'string' ? data.dist.tarball : undefined,
       };
@@ -201,6 +217,8 @@ interface UpdateCapability {
   installSource: InstallSource;
   canSelfUpdate: boolean;
   useRegistryUpdate: boolean;
+  gitCommit?: string;
+  gitUrl?: string;
   unsupportedReason?: string;
 }
 
@@ -221,6 +239,15 @@ function evaluateBundleCapability(
     return unavailable('readonly_install', source);
   }
   if (!bundle.installed || bundle.availability !== 'profile') return unavailable('not_profile_install');
+  if (bundle.update === 'git' && bundle.name === 'dsh-dongleya' && typeof pm.updateBundle === 'function') {
+    const pin = OFFICIAL_PIN.exec(bundle.source ?? '');
+    if (pin && bundle.version && parseSemver(bundle.version)) {
+      return {
+        installSource: source, canSelfUpdate: true, useRegistryUpdate: false,
+        gitCommit: pin[2].toLowerCase(), gitUrl: 'git+https://github.com/' + pin[1] + '.git',
+      };
+    }
+  }
   if (source !== 'npm' || (bundle.update !== undefined && bundle.update !== 'registry')) {
     return unavailable('non_registry_install', source);
   }
@@ -262,10 +289,12 @@ export class DongleyaUpdater {
   private autoLoaded = false;
   private state: UpdateLifecycleState = 'idle';
   private availableVersion?: string;
+  private checkedGit?: { from: string; to: string; version: string; url: string };
   private restartVersion?: string;
   private availableRegistry?: string;
   private lastCheckedAt?: number;
   private errorMessage?: string;
+  private errorCode?: PluginUpdateStatus['errorCode'];
   private capability = unavailable('plugin_manager_unavailable');
 
   private timer?: ReturnType<typeof setTimeout>;
@@ -307,7 +336,18 @@ export class DongleyaUpdater {
     } catch {
       this.capability = unavailable('plugin_manager_unavailable');
     }
+    if (this.state === 'available' && (this.checkedGit?.from !== this.capability.gitCommit ||
+        this.checkedGit?.url !== this.capability.gitUrl)) {
+      this.clearRelease();
+    }
     return { pm, bundle, ...this.capability };
+  }
+
+  private clearRelease(): void {
+    this.checkedGit = undefined;
+    this.availableVersion = undefined;
+    this.availableRegistry = undefined;
+    this.state = 'idle';
   }
 
   async getStatus(): Promise<PluginUpdateStatus> {
@@ -329,16 +369,19 @@ export class DongleyaUpdater {
       installSource: this.capability.installSource,
       canSelfUpdate: this.capability.canSelfUpdate,
       ...(this.capability.unsupportedReason ? { unsupportedReason: this.capability.unsupportedReason } : {}),
-      autoUpdate: this.autoUpdate,
+      autoUpdate: this.capability.installSource === 'npm' && this.capability.canSelfUpdate && this.autoUpdate,
       state: this.state,
       ...(this.availableRegistry ? { registry: this.availableRegistry } : {}),
       ...(this.lastCheckedAt ? { lastCheckedAt: this.lastCheckedAt } : {}),
+      ...(this.errorCode ? { errorCode: this.errorCode } : {}),
       ...(this.errorMessage ? { errorMessage: this.errorMessage } : {}),
     };
   }
 
   async setAutoUpdate(enabled: boolean): Promise<PluginUpdateStatus> {
     await this.ensureAutoLoaded();
+    const capability = await this.refreshBundleCapability();
+    if (capability.installSource !== 'npm' || !capability.canSelfUpdate) return this.snapshot();
     this.autoUpdate = Boolean(enabled);
     try {
       await mkdir(dirname(this.stateFilePath), { recursive: true, mode: 0o700 });
@@ -370,9 +413,9 @@ export class DongleyaUpdater {
     return this.inFlight;
   }
 
-  async update(signal?: AbortSignal): Promise<PluginUpdateStatus> {
+  async update(signal?: AbortSignal, gitVersion?: string): Promise<PluginUpdateStatus> {
     if (this.inFlight) return this.inFlight;
-    this.inFlight = this.runCheckAndMaybeUpdate('manual', signal).finally(() => {
+    this.inFlight = this.runCheckAndMaybeUpdate('manual', signal, gitVersion).finally(() => {
       this.inFlight = undefined;
     });
     return this.inFlight;
@@ -381,6 +424,7 @@ export class DongleyaUpdater {
   private async runCheckAndMaybeUpdate(
     mode: 'check' | 'auto' | 'manual',
     signal?: AbortSignal,
+    gitVersion?: string,
   ): Promise<PluginUpdateStatus> {
     await this.ensureAutoLoaded();
     if (mode === 'auto' && (this.stopped || !this.autoUpdate)) return this.snapshot();
@@ -389,15 +433,49 @@ export class DongleyaUpdater {
       return this.snapshot();
     }
 
+    const before = await this.refreshBundleCapability();
+    const from = before.gitCommit;
+    if (mode === 'auto' && (from || this.stopped || !this.autoUpdate)) return this.snapshot();
     this.errorMessage = undefined;
+    this.errorCode = undefined;
     this.state = 'checking';
 
     let latest: NpmReleaseInfo;
+    let capability: typeof before;
     try {
-      latest = await fetchLatestNpmRelease(this.packageName, this.registries, this.fetchImpl, signal);
+      // Git 只用官方发布元数据寻找版本对应的提交，绝不从镜像、请求参数或远端分支选择安装目标。
+      const checked = this.checkedGit;
+      if (mode === 'manual' && (from || gitVersion !== undefined) &&
+          (!from || !checked || checked.from !== from || checked.url !== before.gitUrl || gitVersion !== checked.version)) {
+        throw new RecheckRequired();
+      }
+      latest = await fetchLatestNpmRelease(
+        this.packageName, from ? [DEFAULT_REGISTRIES[0]] : this.registries, this.fetchImpl, signal,
+      );
+      capability = await this.refreshBundleCapability();
+      if (from !== capability.gitCommit || before.gitUrl !== capability.gitUrl) throw new RecheckRequired();
+      this.checkedGit = undefined;
+      if (from) {
+        const { version, gitHead } = latest;
+        if (this.stopped || signal?.aborted || !capability.gitUrl || !gitHead || !STABLE_VERSION.test(version)) {
+          throw new Error('Git update target could not be verified');
+        }
+        if (mode === 'manual' && (checked?.to !== gitHead || checked.version !== version)) {
+          throw new RecheckRequired();
+        }
+        if (compareSemver(version, this.installedVersion) > 0) {
+          if (from === gitHead && compareSemver(version, capability.bundle?.version ?? this.installedVersion) > 0) {
+            throw new Error('Release points to the installed commit');
+          }
+          this.checkedGit = { from, to: gitHead, version, url: capability.gitUrl };
+        }
+      }
     } catch (error) {
+      this.clearRelease();
       this.state = 'error';
-      this.errorMessage = error instanceof Error && error.name === 'TimeoutError' ? '检查更新超时' : '检查更新失败';
+      if (error instanceof RecheckRequired) this.errorCode = 'recheck';
+      else if (error instanceof Error && error.name === 'TimeoutError') this.errorCode = 'timeout';
+      this.errorMessage = this.errorCode === 'timeout' ? '检查更新超时' : '检查更新失败';
       await this.refreshBundleCapability();
       return this.snapshot();
     }
@@ -406,7 +484,6 @@ export class DongleyaUpdater {
     this.availableVersion = latest.version;
     this.availableRegistry = latest.registry;
 
-    const capability = await this.refreshBundleCapability();
     const hasNewer = compareSemver(latest.version, this.installedVersion) > 0;
     if (!hasNewer) {
       this.state = 'up_to_date';
@@ -430,7 +507,10 @@ export class DongleyaUpdater {
     this.state = 'updating';
     try {
       let rawResult: unknown;
-      if (capability.useRegistryUpdate && typeof pm.updateBundle === 'function') {
+      if (from) {
+        if (!pm.updateBundle || !this.checkedGit || mode !== 'manual') throw new Error('Git update unavailable');
+        rawResult = await pm.updateBundle(this.packageName, latest.version, { spec: this.checkedGit.url + '#' + this.checkedGit.to });
+      } else if (capability.useRegistryUpdate && typeof pm.updateBundle === 'function') {
         rawResult = await pm.updateBundle(this.packageName, latest.version, {
           registry: latest.registry,
           saveExact: true,
@@ -455,7 +535,12 @@ export class DongleyaUpdater {
       this.stopTimer();
       return this.snapshot();
     } catch (error) {
+      if (from) {
+        this.clearRelease();
+        await this.refreshBundleCapability();
+      }
       this.state = 'error';
+      this.errorCode = 'install';
       // 宿主的原始错误可能含仓库地址、凭据或本机路径，只返回已知诊断。
       this.errorMessage = error instanceof Error && /\bminimumReleaseAge\b/iu.test(error.message)
         ? 'pnpm minimumReleaseAge blocked ' + latest.version
@@ -488,7 +573,7 @@ export class DongleyaUpdater {
     // 不可升级的来源只定期复核本地能力。手动查询仍可查看 npm 版本。
     const capability = await this.refreshBundleCapability();
     if (this.stopped || !this.autoUpdate) return;
-    if (!capability.canSelfUpdate) {
+    if (!capability.canSelfUpdate || capability.installSource === 'git') {
       this.retryDelayMs = RETRY_BASE_MS;
       this.schedule(CHECK_INTERVAL_MS);
       return;

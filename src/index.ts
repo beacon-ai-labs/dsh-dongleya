@@ -930,13 +930,16 @@ export function apply(ctx: any, pluginConfig: PluginConfig): void {
         if (!/^application\/json(?:\s*;|$)/iu.test(request.headers.get('content-type') ?? '')) {
           return jsonResponse(415, { error: '请从 DSH 界面发起插件更新操作。' });
         }
-        const data = await request.json().catch(() => null) as { action?: string; enabled?: unknown } | null;
+        const data = await request.json().catch(() => null) as { action?: string; enabled?: unknown; gitVersion?: unknown } | null;
         if (data?.action === 'check') {
           return jsonResponse(200, await updater.check({ autoInstall: false, signal: request.signal }));
         }
         if (data?.action === 'update') {
           try {
-            return jsonResponse(200, await updater.update(request.signal));
+            if (data.gitVersion !== undefined && typeof data.gitVersion !== 'string') {
+              return jsonResponse(400, { error: '无效的更新版本。' });
+            }
+            return jsonResponse(200, await updater.update(request.signal, data.gitVersion));
           } catch {
             const status = await updater.getStatus();
             return jsonResponse(200, {

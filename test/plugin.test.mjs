@@ -845,3 +845,40 @@ test('owner routes expose the current site on failed check and revoke, and obser
   await registeredTools.get('dongleya_logout').execute({}, { signal: new AbortController().signal });
   assert.equal(await dock(), signedOut);
 });
+
+test('the Git update route trusts the checked release only and passes no client-supplied spec to DSH', async t => {
+  const { ctx, registeredFetchHandlers } = createMockCtx(tmpdir());
+  const repo = 'git+https://github.com/beacon-ai-labs/dsh-dongleya.git';
+  const version = '9.9.9';
+  const gitHead = 'b'.repeat(40);
+  const calls = [];
+  ctx.pluginManager = {
+    async listBundles() {
+      return [{ name: 'dsh-dongleya', installed: true, enabled: true, availability: 'profile',
+        version: '0.2.5', update: 'git', source: repo + '#' + 'a'.repeat(40) }];
+    },
+    async updateBundle(...args) {
+      calls.push(args);
+      return { result: { application: 'restart-required' } };
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    name: 'dsh-dongleya', version, gitHead, repository: { type: 'git', url: repo },
+  }));
+  apply(ctx, { site: { get: () => 'production' }, registerSkill: false });
+  const route = registeredFetchHandlers.find(h => h.path === '/api/dongleya/updates');
+  const post = data => route.fetch(new Request('http://127.0.0.1/api/dongleya/updates', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
+  }));
+  assert.equal((await post({ action: 'update', gitVersion: {} })).status, 400);
+  assert.equal((await (await post({ action: 'update', gitVersion: version })).json()).state, 'error');
+  const checked = await (await post({ action: 'check' })).json();
+  assert.equal(checked.availableVersion, version);
+  assert.equal(checked.canSelfUpdate, true);
+  assert.deepEqual(calls, []);
+  const status = await (await post({ action: 'update', gitVersion: version, spec: 'github:other/repo#main' })).json();
+  assert.equal(status.restartVersion, version);
+  assert.equal(status.state, 'restart_required');
+  assert.deepEqual(calls, [['dsh-dongleya', version, { spec: repo + '#' + gitHead }]]);
+  assert.ok(!JSON.stringify([status, checked]).includes(gitHead));
+});

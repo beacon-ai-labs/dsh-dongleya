@@ -420,7 +420,7 @@ function autoClock(t) {
 test('automatic polling skips ineligible sources without network requests, errors or rapid retries', async (t) => {
   const clock = autoClock(t);
   for (const [bundle, methods, options] of [
-    [{ update: 'git' }], [{ source: 'file:.' }], [{ source: 'local.tgz' }], [{}],
+    [pinned], [{ update: 'git' }], [{ source: 'file:.' }], [{ source: 'local.tgz' }], [{}],
     [{ update: 'registry', removable: false }], [{ update: 'registry' }, []],
     [{ availability: 'installation', installed: false }],
     [{}, [], { getPluginManager() { throw new Error('manager unavailable'); } }],
@@ -429,7 +429,7 @@ test('automatic polling skips ineligible sources without network requests, error
     const { updater, calls } = updateFixture(t, bundle, methods, {
       ...options, fetchImpl: async () => {
         requests++;
-        return Response.json({ name: 'dsh-dongleya', version: '0.2.4' });
+        return Response.json(release);
       },
     });
     await clock.start(updater);
@@ -506,4 +506,252 @@ test('disabling automatic updates during a check prevents installation but still
   assert.deepEqual(calls, []);
   assert.equal((await updater.update()).state, 'applied');
   assert.equal(calls.length, 1);
+});
+
+const repo = 'beacon-ai-labs/dsh-dongleya';
+const gitUrl = 'git+https://github.com/' + repo + '.git';
+const pinned = { update: 'git', source: 'github:' + repo + '#' + 'a'.repeat(40) };
+const release = {
+  name: 'dsh-dongleya', version: '0.2.4', gitHead: 'b'.repeat(40),
+  repository: { type: 'git', url: gitUrl },
+};
+
+test('official pinned Git installs update manually to the release commit through DSH only', async t => {
+  for (const source of [pinned.source, gitUrl + '#' + 'a'.repeat(40), 'dsh-dongleya@' + pinned.source]) {
+    const urls = [];
+    const { updater, calls } = updateFixture(t, { ...pinned, source }, ['updateBundle'], {
+      fetchImpl: async (url, options) => {
+        urls.push(url);
+        assert.equal(options.redirect, 'error');
+        return Response.json(release);
+      },
+    });
+    const status = await updater.getStatus();
+    assert.equal(status.canSelfUpdate, true);
+    assert.equal(status.autoUpdate, false);
+    const checked = await updater.check();
+    assert.equal(checked.state, 'available');
+    assert.equal(checked.availableVersion, release.version);
+    assert.ok(!JSON.stringify(checked).includes(release.gitHead));
+    assert.deepEqual(calls, []);
+    const results = await Promise.all([updater.update(undefined, release.version), updater.update(undefined, release.version)]);
+    assert.ok(results.every(r => r.state === 'applied'));
+    assert.deepEqual(urls, Array(2).fill('https://registry.npmjs.org/dsh-dongleya/latest'));
+    assert.deepEqual(calls, [['updateBundle', release.name, release.version, { spec: gitUrl + '#' + release.gitHead }]]);
+  }
+});
+
+test('Git requires the official root, a full pin, a writable host and an explicit Git capability', async t => {
+  for (const extra of [
+    { source: 'github:' + repo + '#main' }, { source: pinned.source.slice(0, -1) },
+    { source: pinned.source + '&path:sub' }, { source: pinned.source.replace('beacon-ai-labs', 'fork') },
+    { source: pinned.source.replace('github:', 'https://github.com.example.org/') },
+    { source: pinned.source.replace('github:', 'git+https://private-project@github.com/') },
+    { update: undefined }, { update: 'registry' }, { readOnlyReason: 'managed' }, { version: 'bad' },
+  ]) {
+    const { updater, calls } = updateFixture(t, { ...pinned, ...extra }, undefined, { fetchImpl: async () => Response.json(release) });
+    assert.equal((await updater.check()).canSelfUpdate, false);
+    await updater.update(undefined, release.version);
+    assert.deepEqual(calls, []);
+  }
+  const legacy = updateFixture(t, pinned, ['installBundle']);
+  assert.equal((await legacy.updater.getStatus()).canSelfUpdate, false);
+});
+
+test('Git checks reject invalid release provenance and do not use mirror metadata or leak diagnostics', async t => {
+  for (const change of [
+    { gitHead: 'main' }, { gitHead: release.gitHead + '&path:other' }, { gitHead: undefined },
+    { repository: { type: 'git', url: gitUrl + '.example.org' } }, { repository: undefined },
+    { gitHead: 'a'.repeat(40) }, { version: '0.2.4-rc.1' }, { version: ' 0.2.4 ' },
+    { name: 'another' }, null,
+  ]) {
+    const urls = [];
+    const { updater, calls } = updateFixture(t, pinned, undefined, { fetchImpl: async url => {
+      urls.push(url);
+      if (!change) throw new Error('/private-project/private');
+      return Response.json({ ...release, ...change });
+    } });
+    const result = await updater.check();
+    assert.equal(result.state, 'error');
+    assert.equal(result.hasUpdate, false);
+    assert.doesNotMatch(JSON.stringify(result), /private-project/);
+    assert.deepEqual(urls, ['https://registry.npmjs.org/dsh-dongleya/latest']);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('Git refuses an unchecked target, stale confirmation, source switch or changed release', async t => {
+  for (const mode of ['unchecked', 'wrong-version', 'commit', 'version', 'source', 'switch', 'during-fetch', 'readonly', 'stop']) {
+    const bundle = { ...pinned };
+    const data = { ...release };
+    let checks = 0;
+    const { updater, calls } = updateFixture(t, bundle, undefined, { fetchImpl: async () => {
+      if (++checks === 2 && mode === 'during-fetch') bundle.source = pinned.source.replace(/a{40}$/, 'f'.repeat(40));
+      return Response.json(data);
+    } });
+    if (mode !== 'unchecked') assert.equal((await updater.check()).state, 'available');
+    if (mode === 'commit') data.gitHead = 'c'.repeat(40);
+    if (mode === 'version') data.version = '0.2.5';
+    if (mode === 'switch') Object.assign(bundle, { source: 'dsh-dongleya@0.2.3', update: 'registry' });
+    if (mode === 'source') bundle.source = gitUrl + '#' + 'd'.repeat(40);
+    if (mode === 'readonly') bundle.removable = false;
+    if (mode === 'stop') updater.stop();
+    const result = await updater.update(undefined, mode === 'wrong-version' ? '0.2.5' : release.version);
+    assert.equal(result.state, 'error', mode);
+    assert.equal(result.hasUpdate, false, mode);
+    assert.deepEqual(calls, [], mode);
+  }
+});
+
+test('Git respects no-op versions, restart requirements and host refusal without an install fallback', async t => {
+  for (const mode of ['equal', 'older', 'pending', 'restart-required', 'failed']) {
+    const { updater, manager, calls } = updateFixture(t, { ...pinned, version: mode === 'pending' ? '0.2.5' : '0.2.3' }, undefined, {
+      fetchImpl: async () => Response.json({ ...release, version: mode === 'equal' ? '0.2.3' : mode === 'older' ? '0.2.2' : release.version }),
+    });
+    manager.updateBundle = async () => {
+      calls.push('update');
+      return { result: { application: mode, error: { diagnostic: '/private-project' } } };
+    };
+    const checked = await updater.check();
+    if (mode === 'equal' || mode === 'older') assert.equal(checked.state, 'up_to_date');
+    else if (mode === 'pending') assert.equal(checked.restartVersion, '0.2.5');
+    else {
+      const result = await updater.update(undefined, release.version);
+      assert.equal(result.state, mode === 'failed' ? 'error' : 'restart_required');
+      assert.doesNotMatch(JSON.stringify(result), /private-project/);
+      if (mode !== 'failed') assert.equal(result.restartVersion, release.version);
+    }
+    assert.deepEqual(calls, ['failed', 'restart-required'].includes(mode) ? ['update'] : []);
+  }
+});
+
+test('automatic checks never consume a manually checked Git release, and a changed pin clears the offer', async t => {
+  let requests = 0;
+  const bundle = { ...pinned };
+  const { updater, calls } = updateFixture(t, bundle, undefined, { fetchImpl: async () => {
+    requests++;
+    return Response.json(release);
+  } });
+  assert.equal((await updater.check()).state, 'available');
+  assert.equal((await updater.check({ autoInstall: true })).state, 'available');
+  assert.equal(requests, 1);
+  bundle.source = 'github:' + repo + '#' + 'c'.repeat(40);
+  const changed = await updater.getStatus();
+  assert.equal(changed.state, 'idle');
+  assert.equal(changed.hasUpdate, false);
+  assert.equal(changed.availableVersion, undefined);
+  assert.deepEqual(calls, []);
+});
+
+test('SSH origins stay read-only even when the host supports Git', async t => {
+  for (const prefix of ['git@github.com:', 'ssh://git@github.com/', 'git+ssh://git@github.com/']) {
+    const { updater, calls } = updateFixture(t, { ...pinned, source: prefix + repo + '.git#' + 'a'.repeat(40) },
+      undefined, { fetchImpl: async () => Response.json(release) });
+    const status = await updater.check();
+    assert.equal(status.installSource, 'git');
+    assert.equal(status.canSelfUpdate, false);
+    await updater.update(undefined, release.version);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('Git preserves official repository path case for the host origin comparison', async t => {
+  const mixed = 'Beacon-AI-Labs/DSH-Dongleya';
+  const bundle = { ...pinned, source: 'github:' + mixed + '#' + 'A'.repeat(40) };
+  const { updater, calls } = updateFixture(t, bundle, undefined, { fetchImpl: async () => Response.json(release) });
+  assert.equal((await updater.check()).canSelfUpdate, true);
+  await updater.update(undefined, release.version);
+  assert.deepEqual(calls, [['updateBundle', release.name, release.version, { spec: gitUrl.replace(repo, mixed) + '#' + release.gitHead }]]);
+});
+
+test('Git rejects metadata for a subdirectory at check and confirmation', async t => {
+  for (const directory of ['packages/sub', ' ', false, null, 0, {}]) {
+    const metadata = { ...release, repository: { ...release.repository, directory: '' } };
+    const { updater, calls } = updateFixture(t, pinned, undefined, { fetchImpl: async () => Response.json(metadata) });
+    assert.equal((await updater.check()).state, 'available');
+    metadata.repository.directory = directory;
+    assert.equal((await updater.update(undefined, release.version)).state, 'error');
+    assert.equal((await updater.check()).hasUpdate, false);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('Git installation failures clear the release, refresh permissions and require a fresh check', async t => {
+  for (const readOnly of [false, true]) {
+    const bundle = { ...pinned };
+    const { updater, manager, calls } = updateFixture(t, bundle, undefined, { fetchImpl: async () => Response.json(release) });
+    const install = manager.updateBundle;
+    manager.updateBundle = async () => {
+      if (readOnly) {
+        bundle.removable = false;
+        throw new Error('private diagnostic');
+      }
+      return { application: 'failed' };
+    };
+    await updater.check();
+    const status = await updater.update(undefined, release.version);
+    assert.equal(status.registry, undefined);
+    assert.equal(status.availableVersion, undefined);
+    assert.equal(status.canSelfUpdate, !readOnly);
+    assert.equal(status.errorCode, 'install');
+    assert.doesNotMatch(JSON.stringify(status), /private diagnostic/);
+    bundle.removable = true;
+    manager.updateBundle = install;
+    assert.equal((await updater.update(undefined, release.version)).errorCode, 'recheck');
+    assert.equal(calls.length, 0);
+    assert.equal((await updater.check()).errorCode, undefined);
+    assert.equal((await updater.update(undefined, release.version)).state, 'applied');
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('timeouts, changed releases and a stale npm tab produce distinct safe errors', async t => {
+  const bundle = { ...pinned };
+  let mode = 'timeout';
+  const { updater, calls } = updateFixture(t, bundle, undefined, { fetchImpl: async () => {
+    if (mode === 'timeout') throw new DOMException('private diagnostic', 'TimeoutError');
+    return Response.json({ ...release, version: mode });
+  } });
+  const failed = await updater.check();
+  assert.equal(failed.errorCode, 'timeout');
+  assert.doesNotMatch(JSON.stringify(failed), /private diagnostic/);
+  mode = release.version;
+  await updater.check();
+  mode = '0.2.5';
+  assert.equal((await updater.update(undefined, release.version)).errorCode, 'recheck');
+  Object.assign(bundle, { source: release.name, update: 'registry' });
+  await updater.check();
+  Object.assign(bundle, pinned);
+  assert.equal((await updater.update()).errorCode, 'recheck');
+  assert.deepEqual(calls, []);
+});
+
+test('a disabled bundle after failed Git installation cannot report active auto-update', async t => {
+  const bundle = { ...pinned };
+  const { updater, manager } = updateFixture(t, bundle, undefined, { fetchImpl: async () => Response.json(release) });
+  manager.updateBundle = async () => {
+    bundle.enabled = false;
+    return { result: { application: 'failed' } };
+  };
+  await updater.check();
+  const failed = await updater.update(undefined, release.version);
+  assert.equal(failed.errorCode, 'install');
+  assert.equal(failed.canSelfUpdate, false);
+  assert.equal(failed.autoUpdate, false);
+  assert.equal(failed.registry, undefined);
+  bundle.enabled = true;
+  assert.equal((await updater.check()).state, 'available');
+});
+
+test('a stale auto-update toggle on a Git install cannot overwrite the npm preference', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-pref-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bundle = { update: 'registry', source: release.name };
+  const { updater, calls } = updateFixture(t, bundle, undefined, { stateFilePath: path.join(dir, 'pref.json') });
+  await updater.setAutoUpdate(false);
+  Object.assign(bundle, pinned);
+  assert.equal((await updater.setAutoUpdate(true)).autoUpdate, false);
+  Object.assign(bundle, { update: 'registry', source: release.name });
+  assert.equal((await updater.getStatus()).autoUpdate, false);
+  assert.deepEqual(calls, []);
 });

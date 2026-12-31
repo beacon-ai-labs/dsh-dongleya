@@ -1,6 +1,6 @@
 {
   "name": "dsh-dongleya",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "懂了鸭互动创作 · 免登录逛懂了鸭广场，点开作品直接玩。懂了鸭团队出品，面向青少年。确认后优先云端创作，默认保存为私有草稿。本地制作 HTML5 无需登录懂了鸭。Browse Dongleya Plaza without signing in. Click to play. Create private cloud drafts after confirmation or build HTML5 locally without signing in to Dongleya.",
   "type": "module",
   "main": "lib/index.js",

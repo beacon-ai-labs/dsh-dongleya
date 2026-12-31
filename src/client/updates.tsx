@@ -16,7 +16,7 @@ async function fetchUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | n
 }
 
 async function postUpdateAction(
-  body: { action: 'check' | 'update' | 'set_auto'; enabled?: boolean },
+  body: { action: 'check' | 'update' | 'set_auto'; enabled?: boolean; gitVersion?: string },
   signal?: AbortSignal,
 ): Promise<UpdateStatus | null> {
   const res = await fetch('/api/dongleya/updates', {
@@ -28,22 +28,76 @@ async function postUpdateAction(
   return res.ok ? ((await res.json()) as UpdateStatus) : null;
 }
 
+function inProgress(status: UpdateStatus | null) {
+  return status?.state === 'checking' || status?.state === 'updating';
+}
+
+function updateChannel() {
+  try {
+    return new BroadcastChannel('dsh-dongleya-updates');
+  } catch {
+    // 受限环境仍可在页面重新获得焦点时同步。
+    return undefined;
+  }
+}
+
 export function DongleyaUpdateSection({ t }: TranslatedProps) {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [busy, setBusy] = useState<'check' | 'update' | 'toggle'>();
   const [localError, setLocalError] = useState(false);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void fetchUpdateStatus(controller.signal)
-      .then((next) => {
-        if (!controller.signal.aborted && next) setStatus(next);
-      })
-      .catch(() => {
-        // 兼容旧宿主：若未注册更新路由则静默保持折叠状态。
-      });
-    return () => controller.abort();
-  }, []);
+    // 标签页之间仅通知状态变化。版本和安装权限始终从当前宿主读取。
+    const channel = updateChannel();
+    if (busy) {
+      channel?.postMessage('refresh');
+      return () => {
+        channel?.postMessage('refresh');
+        channel?.close();
+      };
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let request: AbortController | undefined;
+    function schedule(delay: number) {
+      clearTimeout(timer);
+      timer = setTimeout(refresh, delay);
+    }
+    async function refresh() {
+      clearTimeout(timer);
+      request?.abort();
+      const controller = request = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const next = await fetchUpdateStatus(controller.signal);
+        if (!next) throw new Error('Update status unavailable');
+        if (request !== controller) return;
+        setStatus(next);
+        setLocalError(false);
+        if (inProgress(next)) schedule(1000);
+      } catch {
+        // 旧宿主没有版本接口时不展示。同步中断时解除忙态，不保留旧的安装操作。
+        if (request === controller) {
+          setStatus(previous => previous && inProgress(previous)
+            ? { ...previous, state: 'error', hasUpdate: false, availableVersion: undefined, errorCode: undefined }
+            : previous);
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    if (!status || inProgress(status)) void refresh();
+    if (channel) channel.onmessage = () => schedule(150);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      channel?.close();
+      clearTimeout(timer);
+      request?.abort();
+      request = undefined;
+    };
+  }, [busy]);
 
   if (!status) return null;
 
@@ -65,7 +119,10 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
     setBusy('update');
     setLocalError(false);
     try {
-      const next = await postUpdateAction({ action: 'update' });
+      const next = await postUpdateAction({
+        action: 'update',
+        ...(status?.installSource === 'git' ? { gitVersion: status.availableVersion } : {}),
+      });
       if (next) setStatus(next);
       else setLocalError(true);
     } catch {
@@ -90,7 +147,8 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
   }
 
   const [sourceLabel, sourceHelp] = sources[status.installSource] ?? sources.unknown;
-  const canUpdate = status.installSource === 'npm' && status.canSelfUpdate;
+  const canUpdate = (status.installSource === 'npm' || status.installSource === 'git') && status.canSelfUpdate;
+  const showUpdate = canUpdate && status.hasUpdate && status.state !== 'applied' && status.state !== 'restart_required';
   const readOnly = status.unsupportedReason === 'readonly_install';
   const managedSource = readOnly && sourceLabel === 'updateSourceUnknown';
   const stateBadge = (() => {
@@ -113,7 +171,13 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
     return undefined;
   })();
 
-  const isError = localError || status.state === 'error';
+  const disabled = busy !== undefined || inProgress(status);
+  const isError = !disabled && (localError || status.state === 'error');
+  const errorKey: MessageKey = localError ? 'updateFailed'
+    : status.errorCode === 'timeout' ? 'updateTimeout'
+    : status.errorCode === 'recheck' ? 'updateRecheck'
+    : status.errorCode === 'install' ? 'updateInstallFailed'
+    : 'updateFailed';
 
   return (
     <div className="dly-update-divider">
@@ -127,50 +191,48 @@ export function DongleyaUpdateSection({ t }: TranslatedProps) {
         </div>
 
         <div className="dly-update-actions">
-          {canUpdate && (
+          {canUpdate && status.installSource === 'npm' && (
             <label className="dly-update-toggle">
               <input
                 type="checkbox"
                 checked={status.autoUpdate}
-                disabled={busy !== undefined}
+                disabled={disabled}
                 onChange={(event) => void toggleAuto(event.currentTarget.checked)}
               />
               <span title={t('updateAutoHint')}>{t('updateAutoLabel')}</span>
             </label>
           )}
 
-          {status.hasUpdate &&
-          canUpdate &&
-          status.state !== 'applied' &&
-          status.state !== 'restart_required' ? (
+          {showUpdate ? (
             <button
               type="button"
               className="dongleya-primary"
-              disabled={busy !== undefined}
+              disabled={disabled}
               onClick={() => void runUpdate()}
             >
-              {busy === 'update' ? t('updateUpdating') : t('updateNowBtn')}
+              {busy === 'update' || status.state === 'updating' ? t('updateUpdating') : t('updateNowBtn')}
             </button>
           ) : (
             <button
               type="button"
               className="dongleya-secondary"
               disabled={
-                busy !== undefined || status.state === 'applied' || status.state === 'restart_required'
+                disabled || status.state === 'applied' || status.state === 'restart_required'
               }
               onClick={() => void runCheck()}
             >
-              {busy === 'check' ? t('updateChecking') : t(canUpdate ? 'updateCheckBtn' : 'updateCheckNpmBtn')}
+              {busy === 'check' || status.state === 'checking' ? t('updateChecking') : t(canUpdate ? 'updateCheckBtn' : 'updateCheckNpmBtn')}
             </button>
           )}
         </div>
       </div>
 
+      {showUpdate && status.installSource === 'git' && <p className="dly-update-hint">{t('updateGitReturnHint')}</p>}
       {!canUpdate && <p className="dly-update-hint">{t(readOnly ? 'updateReadOnly' : sourceHelp)}</p>}
 
       {isError ? (
         <p role="alert" className="dly-update-error">
-          {t('updateFailed')}
+          {t(errorKey)}
         </p>
       ) : null}
     </div>

@@ -102,8 +102,11 @@ https://raw.githubusercontent.com/beacon-ai-labs/dsh-dongleya/main/index.json
 Open Dongleya settings under **Plugins → My plugins** (or **Installed** in older versions) to check the installed version and source.
 
 - **npm** Select **Check for updates**. If DSH supports in-place updates, select **Update now** or enable **Auto-update**. Restart DSH if prompted and check the version again.
-- **Git** Open the Dongleya entry in the original index under **Plugins → Discover**. A pinned install needs a newer commit from the same repository directory. Select **Update** if available, or check the original repository for a newer commit.
+- **Git** If DSH supports Git updates and you installed via GitHub shorthand or HTTPS with a full commit pinned at the root of the official repository, select **Check for updates**, then **Update now**. DSH installs the commit recorded in the official npm release and keeps the Git source. Git updates are manual. Restart DSH if prompted.
+  If you only see **Check npm version**, open Dongleya in the original index under **Plugins → Discover** and select **Update** if available. For SSH, other repositories or branches, update through the original source.
 - **Package archive or local folder** Get the new archive from the original release page or update the local folder. Back up your settings and follow the DSH prompts to reinstall using the absolute path to the archive or folder.
+
+If an installation fails and the previous version is still listed but disabled, select **Enable plugin**. Check your connection and write permissions for the installation directory before checking for updates again.
 
 **Check npm version** only looks up the release on npm. Git indexes, archives and local folders can have different versions. Checking leaves the installation source unchanged.
 
